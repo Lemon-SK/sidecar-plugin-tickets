@@ -392,7 +392,11 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
     const [listError, setListError] = useState<string | null>(null);
     const [serverLevel, setServerLevel] = useState<string | null>(null);
 
-    const [selectedId, setSelectedId] = useState<string | null>(null);
+    const [selectedId, setSelectedId] = useState<string | null>(() => {
+        if (typeof window === 'undefined') return null;
+        const param = new URLSearchParams(window.location.search).get('ticket');
+        return param && param.trim().length > 0 ? param.trim() : null;
+    });
     const [detail, setDetail] = useState<TicketDetail | null>(null);
     const [detailLoading, setDetailLoading] = useState(false);
     const [detailError, setDetailError] = useState<string | null>(null);
@@ -682,19 +686,39 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
         setImporting(true);
         setImportError(null);
         setImportResult(null);
-        const result = await requestJson(`${base}/import-legacy`, { method: 'POST', body: {} });
-        setImporting(false);
-        if (!result.ok) {
-            setImportError(result.error);
-            return;
+        let cursor: string | null = null;
+        let totalTickets = 0;
+        let totalNotes = 0;
+        let totalTime = 0;
+        let truncated = false;
+        while (true) {
+            const result = await requestJson(`${base}/import-legacy`, {
+                method: 'POST',
+                body: cursor ? { afterTicketId: cursor } : {},
+            });
+            if (!result.ok) {
+                setImporting(false);
+                setImportError(result.error);
+                if (totalTickets > 0 || totalNotes > 0 || totalTime > 0) {
+                    setImportResult({ tickets: totalTickets, notes: totalNotes, time: totalTime, truncated: true });
+                    refresh();
+                }
+                return;
+            }
+            const body = isRecord(result.body) ? result.body : {};
+            totalTickets += asCount(body.importedTickets);
+            totalNotes += asCount(body.importedNotes);
+            totalTime += asCount(body.importedTimeEntries);
+            const nextCursor = typeof body.nextAfterTicketId === 'string' && body.nextAfterTicketId.length > 0
+                ? body.nextAfterTicketId : null;
+            if (body.truncated !== true || !nextCursor || nextCursor === cursor) {
+                truncated = body.truncated === true;
+                break;
+            }
+            cursor = nextCursor;
         }
-        const body = isRecord(result.body) ? result.body : {};
-        setImportResult({
-            tickets: asCount(body.importedTickets),
-            notes: asCount(body.importedNotes),
-            time: asCount(body.importedTimeEntries),
-            truncated: body.truncated === true,
-        });
+        setImporting(false);
+        setImportResult({ tickets: totalTickets, notes: totalNotes, time: totalTime, truncated });
         refresh();
     };
 
