@@ -2,7 +2,7 @@
   "id": "plugin.tickets",
   "name": "Tickets",
   "description": "Shared IT helpdesk ticket queue, notes thread, time tracking, dashboard summary widget, and one-click legacy ticket import.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "sidecarCompat": "^1.1.0",
   "defaultState": "disabled",
   "permissions": ["read", "write"],

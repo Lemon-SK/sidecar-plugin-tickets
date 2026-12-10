@@ -805,131 +805,140 @@ const importLegacy = async (raw: unknown) => {
     const reader = ctx.host?.legacy?.readTickets;
     if (typeof reader !== 'function') return fail(503, 'unavailable');
 
-    let exported: unknown;
-    try {
-        exported = await reader();
-    } catch (error) {
-        // `forbidden` (not an administrator) stays a 403; a disabled legacy module is a temporary 503. No driver text escapes.
-        const code = isRecord(error) ? error.code : undefined;
-        return code === 'forbidden' ? fail(403, 'forbidden') : fail(503, 'unavailable');
-    }
-    const source = isRecord(exported) ? exported : {};
-    const rawTickets = Array.isArray(source.tickets) ? source.tickets : [];
-    const rawNotes = Array.isArray(source.notes) ? source.notes : [];
-    const rawTime = Array.isArray(source.timeEntries) ? source.timeEntries : [];
-
-    const truncated = source.truncated === true
-        || rawTickets.length > MAX_IMPORT_TICKETS
-        || rawNotes.length > MAX_IMPORT_NOTES
-        || rawTime.length > MAX_IMPORT_TIME;
-
-    const tickets: NormalisedTicket[] = [];
-    for (const entry of rawTickets.slice(0, MAX_IMPORT_TICKETS)) {
-        const ticket = normaliseLegacyTicket(entry);
-        if (ticket) tickets.push(ticket);
-    }
+    const body = isRecord(ctx.body) ? ctx.body : {};
+    let cursor: string | null = typeof body.afterTicketId === 'string' && body.afterTicketId.length > 0 ? body.afterTicketId : null;
+    let importedTickets = 0;
+    let importedNotes = 0;
+    let importedTimeEntries = 0;
+    let stillTruncated = false;
 
     try {
-        // Pre-check both unique keys so a `ticket_number` collision is skipped gracefully (the ids are preserved for notes).
-        const ids = tickets.map(ticket => ticket.id);
-        const numbers = tickets.map(ticket => ticket.ticketNumber);
-        const takenIds = new Set<string>();
-        const takenNumbers = new Set<string>();
-        if (ids.length > 0) {
-            const taken = await database.query(
-                `SELECT id, ticket_number FROM tickets WHERE id = ANY($1::text[]) OR ticket_number = ANY($2::text[])`,
-                [ids, numbers],
-            );
-            for (const row of taken) {
-                if (typeof row.id === 'string') takenIds.add(row.id);
-                if (typeof row.ticket_number === 'string') takenNumbers.add(row.ticket_number);
+        for (let pageIndex = 0; pageIndex < 40; pageIndex++) {
+            let exported: unknown;
+            try {
+                exported = await (reader as (opts?: { afterTicketId?: string }) => Promise<unknown>)(
+                    cursor ? { afterTicketId: cursor } : undefined,
+                );
+            } catch (error) {
+                const code = isRecord(error) ? error.code : undefined;
+                return code === 'forbidden' ? fail(403, 'forbidden') : fail(503, 'unavailable');
             }
-        }
-        const pending = tickets.filter(ticket => !takenIds.has(ticket.id) && !takenNumbers.has(ticket.ticketNumber));
+            const source = isRecord(exported) ? exported : {};
+            const rawTickets = Array.isArray(source.tickets) ? source.tickets : [];
+            const rawNotes = Array.isArray(source.notes) ? source.notes : [];
+            const rawTime = Array.isArray(source.timeEntries) ? source.timeEntries : [];
 
-        let importedTickets = 0;
-        for (const chunk of chunked(pending, IMPORT_CHUNK)) importedTickets += await insertTicketChunk(database, chunk);
+            const tickets: NormalisedTicket[] = [];
+            for (const entry of rawTickets) {
+                const ticket = normaliseLegacyTicket(entry);
+                if (ticket) tickets.push(ticket);
+            }
 
-        // Only tickets that exist in this plugin may receive notes / time entries (foreign keys).
-        const present = new Set<string>();
-        if (ids.length > 0) {
-            const presentRows = await database.query(
-                `SELECT id FROM tickets WHERE id = ANY($1::text[])`,
-                [ids],
-            );
-            for (const row of presentRows) if (typeof row.id === 'string') present.add(row.id);
+            const ids = tickets.map(ticket => ticket.id);
+            const numbers = tickets.map(ticket => ticket.ticketNumber);
+            const takenIds = new Set<string>();
+            const takenNumbers = new Set<string>();
+            if (ids.length > 0) {
+                const taken = await database.query(
+                    `SELECT id, ticket_number FROM tickets WHERE id = ANY($1::text[]) OR ticket_number = ANY($2::text[])`,
+                    [ids, numbers],
+                );
+                for (const row of taken) {
+                    if (typeof row.id === 'string') takenIds.add(row.id);
+                    if (typeof row.ticket_number === 'string') takenNumbers.add(row.ticket_number);
+                }
+            }
+            const pending = tickets.filter(ticket => !takenIds.has(ticket.id) && !takenNumbers.has(ticket.ticketNumber));
+            for (const chunk of chunked(pending, IMPORT_CHUNK)) importedTickets += await insertTicketChunk(database, chunk);
+
+            const present = new Set<string>();
+            if (ids.length > 0) {
+                const presentRows = await database.query(
+                    `SELECT id FROM tickets WHERE id = ANY($1::text[])`,
+                    [ids],
+                );
+                for (const row of presentRows) if (typeof row.id === 'string') present.add(row.id);
+            }
+
+            const notes: NormalisedNote[] = [];
+            for (const entry of rawNotes) {
+                const note = normaliseLegacyNote(entry, present);
+                if (note) notes.push(note);
+            }
+            const existingNotes = new Set<string>();
+            if (notes.length > 0) {
+                const rows = await database.query(
+                    `SELECT id FROM ticket_notes WHERE id = ANY($1::text[])`,
+                    [notes.map(note => note.id)],
+                );
+                for (const row of rows) if (typeof row.id === 'string') existingNotes.add(row.id);
+            }
+            const pendingNotes = notes.filter(note => !existingNotes.has(note.id));
+            for (const chunk of chunked(pendingNotes, IMPORT_CHUNK)) {
+                const values = chunk.map((_, index) => {
+                    const base = index * 6;
+                    return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5},
+                        COALESCE($${base + 6}::timestamptz, now()))`;
+                }).join(', ');
+                const params = chunk.flatMap(note => [
+                    note.id, note.ticketId, note.content, note.author, note.isInternal, note.createdAt,
+                ]);
+                const rows = await database.query(
+                    `INSERT INTO ticket_notes (id, ticket_id, content, author, is_internal, created_at)
+                     VALUES ${values}
+                     ON CONFLICT (id) DO NOTHING
+                     RETURNING id`,
+                    params,
+                );
+                importedNotes += rows.length;
+            }
+
+            const entries: NormalisedTimeEntry[] = [];
+            for (const entry of rawTime) {
+                const normalised = normaliseLegacyTimeEntry(entry, present);
+                if (normalised) entries.push(normalised);
+            }
+            const existingEntries = new Set<string>();
+            if (entries.length > 0) {
+                const rows = await database.query(
+                    `SELECT id FROM ticket_time_entries WHERE id = ANY($1::text[])`,
+                    [entries.map(entry => entry.id)],
+                );
+                for (const row of rows) if (typeof row.id === 'string') existingEntries.add(row.id);
+            }
+            const pendingEntries = entries.filter(entry => !existingEntries.has(entry.id));
+            for (const chunk of chunked(pendingEntries, IMPORT_CHUNK)) {
+                const values = chunk.map((_, index) => {
+                    const base = index * 7;
+                    return `($${base + 1}, $${base + 2}, $${base + 3}::timestamptz, $${base + 4}::timestamptz,
+                        $${base + 5}, $${base + 6}, COALESCE($${base + 7}::timestamptz, now()))`;
+                }).join(', ');
+                const params = chunk.flatMap(entry => [
+                    entry.id, entry.ticketId, entry.startAt, entry.endAt,
+                    entry.durationSeconds, entry.note, entry.createdAt,
+                ]);
+                const rows = await database.query(
+                    `INSERT INTO ticket_time_entries (id, ticket_id, start_at, end_at, duration_seconds, note, created_at)
+                     VALUES ${values}
+                     ON CONFLICT (id) DO NOTHING
+                     RETURNING id`,
+                    params,
+                );
+                importedTimeEntries += rows.length;
+            }
+
+            const nextCursor = typeof source.nextAfterTicketId === 'string' && source.nextAfterTicketId.length > 0
+                ? source.nextAfterTicketId : null;
+            if (source.truncated !== true || !nextCursor || nextCursor === cursor) {
+                cursor = null;
+                stillTruncated = false;
+                break;
+            }
+            cursor = nextCursor;
+            stillTruncated = true;
         }
 
-        const notes: NormalisedNote[] = [];
-        for (const entry of rawNotes.slice(0, MAX_IMPORT_NOTES)) {
-            const note = normaliseLegacyNote(entry, present);
-            if (note) notes.push(note);
-        }
-        const existingNotes = new Set<string>();
-        if (notes.length > 0) {
-            const rows = await database.query(
-                `SELECT id FROM ticket_notes WHERE id = ANY($1::text[])`,
-                [notes.map(note => note.id)],
-            );
-            for (const row of rows) if (typeof row.id === 'string') existingNotes.add(row.id);
-        }
-        const pendingNotes = notes.filter(note => !existingNotes.has(note.id));
-        let importedNotes = 0;
-        for (const chunk of chunked(pendingNotes, IMPORT_CHUNK)) {
-            const values = chunk.map((_, index) => {
-                const base = index * 6;
-                return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5},
-                    COALESCE($${base + 6}::timestamptz, now()))`;
-            }).join(', ');
-            const params = chunk.flatMap(note => [
-                note.id, note.ticketId, note.content, note.author, note.isInternal, note.createdAt,
-            ]);
-            const rows = await database.query(
-                `INSERT INTO ticket_notes (id, ticket_id, content, author, is_internal, created_at)
-                 VALUES ${values}
-                 ON CONFLICT (id) DO NOTHING
-                 RETURNING id`,
-                params,
-            );
-            importedNotes += rows.length;
-        }
-
-        const entries: NormalisedTimeEntry[] = [];
-        for (const entry of rawTime.slice(0, MAX_IMPORT_TIME)) {
-            const normalised = normaliseLegacyTimeEntry(entry, present);
-            if (normalised) entries.push(normalised);
-        }
-        const existingEntries = new Set<string>();
-        if (entries.length > 0) {
-            const rows = await database.query(
-                `SELECT id FROM ticket_time_entries WHERE id = ANY($1::text[])`,
-                [entries.map(entry => entry.id)],
-            );
-            for (const row of rows) if (typeof row.id === 'string') existingEntries.add(row.id);
-        }
-        const pendingEntries = entries.filter(entry => !existingEntries.has(entry.id));
-        let importedTimeEntries = 0;
-        for (const chunk of chunked(pendingEntries, IMPORT_CHUNK)) {
-            const values = chunk.map((_, index) => {
-                const base = index * 7;
-                return `($${base + 1}, $${base + 2}, $${base + 3}::timestamptz, $${base + 4}::timestamptz,
-                    $${base + 5}, $${base + 6}, COALESCE($${base + 7}::timestamptz, now()))`;
-            }).join(', ');
-            const params = chunk.flatMap(entry => [
-                entry.id, entry.ticketId, entry.startAt, entry.endAt,
-                entry.durationSeconds, entry.note, entry.createdAt,
-            ]);
-            const rows = await database.query(
-                `INSERT INTO ticket_time_entries (id, ticket_id, start_at, end_at, duration_seconds, note, created_at)
-                 VALUES ${values}
-                 ON CONFLICT (id) DO NOTHING
-                 RETURNING id`,
-                params,
-            );
-            importedTimeEntries += rows.length;
-        }
-
-        return ok({ importedTickets, importedNotes, importedTimeEntries, truncated });
+        return ok({ importedTickets, importedNotes, importedTimeEntries, truncated: stillTruncated, nextAfterTicketId: cursor });
     } catch {
         return fail(503, 'unavailable');
     }
