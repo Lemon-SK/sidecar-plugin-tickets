@@ -1,0 +1,26 @@
+{
+  "name": "sidecar-plugin-tickets",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared IT helpdesk ticket queue, notes thread, time tracking, dashboard summary widget, and one-click legacy ticket import.",
+  "sidecar": {
+    "pluginId": "plugin.tickets",
+    "sdk": "^1.1.0",
+    "manifest": "sidecar.plugin.json",
+    "clientEntry": "index.tsx",
+    "serverEntry": "server.ts",
+    "migrations": "migrations"
+  },
+  "files": [
+    "sidecar.plugin.json",
+    "index.tsx",
+    "server.ts",
+    "migrations",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "zod": "^4.0.0"
+  }
+}

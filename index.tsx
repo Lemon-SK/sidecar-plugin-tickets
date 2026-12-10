@@ -1,0 +1,1456 @@
+/**
+ * Sidecar SDK v1.1 runtime plugin "Tickets" (`plugin.tickets`) — CLIENT half (`index.tsx`).
+ *
+ * Bundled to `dist/client.mjs` at install time and imported in the browser from this app's own
+ * `/api/plugins/plugin.tickets/assets/client.mjs`. The installer rewrites `react` and `react/jsx-runtime` to shims, so the
+ * components share the host's single React instance — but the bundle may import ONLY `react`: no app modules, no
+ * `node:*`, no npm packages. Icons are therefore small inline SVGs instead of `lucide-react`.
+ *
+ * Two contributions:
+ *  - `pages`: the full-screen ticket queue mounted at `/p/plugin.tickets` (it receives `{ subpath, apiBase }`);
+ *  - `dashboardWidgets`: a compact open-ticket summary card on the dashboard.
+ *
+ * Every data call is a same-origin `fetch` against `/api/p/plugin.tickets/...`, i.e. this plugin's own `server.ts` behind the
+ * host's permission gate (`requiresPermission` in the manifest). The server owns authorisation; the UI renders a read-only
+ * variant when the host-established actor is a viewer, and only administrators see the legacy import action.
+ */
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
+
+/* -------------------------------------------------------------------------- */
+/* Shapes                                                                     */
+/* -------------------------------------------------------------------------- */
+
+type TicketStatus = 'new' | 'in_progress' | 'waiting' | 'done';
+type TicketPriority = 'low' | 'normal' | 'high' | 'urgent';
+type TicketType = 'standard' | 'internal';
+type StatusFilter = 'all' | 'open' | TicketStatus;
+
+type Ticket = {
+    id: string;
+    ticket_number: string;
+    title: string;
+    type: TicketType;
+    status: TicketStatus;
+    priority: TicketPriority;
+    requester_name: string;
+    requester_email: string;
+    contact_id: string;
+    tags: string[];
+    created_at: string;
+    updated_at: string;
+    closed_at: string | null;
+};
+
+type TicketNote = {
+    id: string;
+    ticket_id: string;
+    content: string;
+    author: string;
+    is_internal: boolean;
+    created_at: string;
+};
+
+type TimeEntry = {
+    id: string;
+    ticket_id: string;
+    start_at: string;
+    end_at: string | null;
+    duration_seconds: number | null;
+    note: string;
+    created_at: string;
+};
+
+type TicketDetail = {
+    item: Ticket;
+    notes: TicketNote[];
+    timeEntries: TimeEntry[];
+    securityLevel: string;
+};
+
+type Counts = { new: number; in_progress: number; waiting: number; done: number };
+type StatsPayload = { counts: Counts & { open: number }; recent: Ticket[] };
+
+type TicketForm = {
+    title: string;
+    type: TicketType;
+    status: TicketStatus;
+    priority: TicketPriority;
+    requesterName: string;
+    requesterEmail: string;
+    tags: string;
+};
+
+/** Both host-supplied props are optional so a hand-mounted component still works in a standalone bundle. */
+type PageProps = { subpath?: string; apiBase?: string; actor?: { securityLevel?: string } };
+type WidgetProps = { accountDisplayName?: string };
+
+const DEFAULT_API_BASE = '/api/p/plugin.tickets';
+
+const STATUS_VALUES: readonly TicketStatus[] = ['new', 'in_progress', 'waiting', 'done'];
+const PRIORITY_VALUES: readonly TicketPriority[] = ['low', 'normal', 'high', 'urgent'];
+const TYPE_VALUES: readonly TicketType[] = ['standard', 'internal'];
+
+const STATUS_LABELS: Record<TicketStatus, string> = {
+    new: 'New',
+    in_progress: 'In Progress',
+    waiting: 'Waiting',
+    done: 'Done',
+};
+const PRIORITY_LABELS: Record<TicketPriority, string> = { low: 'Low', normal: 'Normal', high: 'High', urgent: 'Urgent' };
+const TYPE_LABELS: Record<TicketType, string> = { standard: 'Standard', internal: 'Internal' };
+
+const STATUS_BADGES: Record<TicketStatus, string> = {
+    new: 'border-blue-500/30 bg-blue-500/10 text-blue-600 dark:text-blue-400',
+    in_progress: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300',
+    waiting: 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-300',
+    done: 'border-zinc-300 bg-zinc-100 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300',
+};
+const PRIORITY_BADGES: Record<TicketPriority, string> = {
+    low: 'border-zinc-300 bg-zinc-100 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300',
+    normal: 'border-blue-500/30 bg-blue-500/10 text-blue-600 dark:text-blue-400',
+    high: 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-300',
+    urgent: 'border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400',
+};
+
+const FILTERS: readonly { id: StatusFilter; label: string }[] = [
+    { id: 'all', label: 'All' },
+    { id: 'open', label: 'Open' },
+    { id: 'new', label: 'New' },
+    { id: 'in_progress', label: 'In Progress' },
+    { id: 'waiting', label: 'Waiting' },
+    { id: 'done', label: 'Done' },
+];
+
+const CARD = 'rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-[#111114]';
+const SUB_CARD = 'rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900';
+const INPUT = 'app-control w-full px-3 py-2 text-sm';
+const LABEL = 'text-xs font-medium text-zinc-700 dark:text-zinc-300';
+const PRIMARY_BUTTON = 'app-primary-button text-xs';
+const SECONDARY_BUTTON = 'app-secondary-button text-xs';
+const DANGER_BUTTON = 'app-danger-button text-xs';
+
+const ERROR_COPY: Record<string, string> = {
+    invalid_request: 'That request was not valid. Check the fields and try again.',
+    not_found: 'That record no longer exists.',
+    forbidden: 'You do not have permission to do that.',
+    unavailable: 'The ticket service is unavailable right now.',
+    conflict: 'A ticket number collision occurred. Please try again.',
+    route_not_found: 'The ticket service could not be reached.',
+    handler_missing: 'The ticket service is not ready yet.',
+    plugin_handler_error: 'The ticket service could not complete that request.',
+};
+
+const errorCopy = (code: string): string => ERROR_COPY[code] ?? 'Something went wrong. Please try again.';
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const asText = (value: unknown, fallback = '', max = 20_000): string =>
+    typeof value === 'string' ? value.slice(0, max) : fallback;
+
+const asStatus = (value: unknown): TicketStatus =>
+    typeof value === 'string' && (STATUS_VALUES as readonly string[]).includes(value) ? (value as TicketStatus) : 'new';
+const asPriority = (value: unknown): TicketPriority =>
+    typeof value === 'string' && (PRIORITY_VALUES as readonly string[]).includes(value) ? (value as TicketPriority) : 'normal';
+const asType = (value: unknown): TicketType => (value === 'internal' ? 'internal' : 'standard');
+
+const asCount = (value: unknown): number => {
+    const number = typeof value === 'number' ? value : Number(value);
+    return Number.isFinite(number) ? Math.max(0, Math.trunc(number)) : 0;
+};
+
+const asTags = (value: unknown): string[] => {
+    if (!Array.isArray(value)) return [];
+    const tags: string[] = [];
+    for (const entry of value) {
+        if (typeof entry !== 'string') continue;
+        const tag = entry.trim().slice(0, 40);
+        if (tag.length > 0) tags.push(tag);
+        if (tags.length >= 20) break;
+    }
+    return tags;
+};
+
+/** Defensive read of the plugin's own API: an unexpected shape yields `null`, never a crash. */
+const parseTicket = (value: unknown): Ticket | null => {
+    if (!isRecord(value) || typeof value.id !== 'string' || typeof value.title !== 'string') return null;
+    const ticketNumber = asText(value.ticket_number, '', 32);
+    return {
+        id: value.id,
+        ticket_number: ticketNumber.length > 0 ? ticketNumber : value.id.slice(0, 12),
+        title: value.title.slice(0, 200),
+        type: asType(value.type),
+        status: asStatus(value.status),
+        priority: asPriority(value.priority),
+        requester_name: asText(value.requester_name, '', 120),
+        requester_email: asText(value.requester_email, '', 200),
+        contact_id: asText(value.contact_id, '', 64),
+        tags: asTags(value.tags),
+        created_at: asText(value.created_at, '', 40),
+        updated_at: asText(value.updated_at, '', 40),
+        closed_at: typeof value.closed_at === 'string' ? value.closed_at.slice(0, 40) : null,
+    };
+};
+
+const parseNote = (value: unknown): TicketNote | null => {
+    if (!isRecord(value) || typeof value.id !== 'string' || typeof value.content !== 'string') return null;
+    return {
+        id: value.id,
+        ticket_id: asText(value.ticket_id, '', 64),
+        content: value.content.slice(0, 20_000),
+        author: asText(value.author, 'System', 80),
+        is_internal: value.is_internal !== false,
+        created_at: asText(value.created_at, '', 40),
+    };
+};
+
+const parseTimeEntry = (value: unknown): TimeEntry | null => {
+    if (!isRecord(value) || typeof value.id !== 'string') return null;
+    const duration = value.duration_seconds;
+    return {
+        id: value.id,
+        ticket_id: asText(value.ticket_id, '', 64),
+        start_at: asText(value.start_at, '', 40),
+        end_at: typeof value.end_at === 'string' ? value.end_at.slice(0, 40) : null,
+        duration_seconds: typeof duration === 'number' && Number.isFinite(duration) ? Math.max(0, Math.trunc(duration)) : null,
+        note: asText(value.note, '', 500),
+        created_at: asText(value.created_at_iso, asText(value.created_at, '', 40), 40),
+    };
+};
+
+const parseCounts = (value: unknown): Counts => {
+    const source = isRecord(value) ? value : {};
+    return {
+        new: asCount(source.new),
+        in_progress: asCount(source.in_progress),
+        waiting: asCount(source.waiting),
+        done: asCount(source.done),
+    };
+};
+
+const parseDetail = (value: unknown): TicketDetail | null => {
+    if (!isRecord(value)) return null;
+    const item = parseTicket(value.item);
+    if (!item) return null;
+    const notes = Array.isArray(value.notes)
+        ? value.notes.map(parseNote).filter((note): note is TicketNote => note !== null)
+        : [];
+    const timeEntries = Array.isArray(value.timeEntries)
+        ? value.timeEntries.map(parseTimeEntry).filter((entry): entry is TimeEntry => entry !== null)
+        : [];
+    return {
+        item,
+        notes,
+        timeEntries,
+        securityLevel: typeof value.securityLevel === 'string' ? value.securityLevel : 'viewer',
+    };
+};
+
+/* -------------------------------------------------------------------------- */
+/* Fetch + formatting helpers                                                 */
+/* -------------------------------------------------------------------------- */
+
+type JsonResult = { ok: true; body: unknown } | { ok: false; error: string };
+type FetchOptions = { signal?: AbortSignal; method?: string; body?: unknown };
+
+/** One same-origin JSON call to this plugin's own API. Never throws; a transport failure becomes `unavailable`. */
+const requestJson = async (url: string, options: FetchOptions = {}): Promise<JsonResult> => {
+    try {
+        const headers: Record<string, string> = { accept: 'application/json' };
+        if (options.body !== undefined) headers['content-type'] = 'application/json';
+        const response = await fetch(url, {
+            method: options.method ?? 'GET',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers,
+            signal: options.signal,
+            body: options.body === undefined ? undefined : JSON.stringify(options.body),
+        });
+        const body: unknown = await response.json().catch(() => null);
+        if (!response.ok) {
+            return { ok: false, error: isRecord(body) && typeof body.error === 'string' ? body.error : 'unavailable' };
+        }
+        return { ok: true, body };
+    } catch {
+        return { ok: false, error: 'unavailable' };
+    }
+};
+
+const asDate = (value: string): Date | null => {
+    if (value.length === 0) return null;
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date;
+};
+
+const formatWhen = (value: string): string => {
+    const date = asDate(value);
+    if (!date) return '—';
+    const delta = Date.now() - date.getTime();
+    if (delta < 60_000) return 'just now';
+    if (delta < 3_600_000) return `${Math.floor(delta / 60_000)}m ago`;
+    if (delta < 86_400_000) return `${Math.floor(delta / 3_600_000)}h ago`;
+    if (delta < 7 * 86_400_000) return `${Math.floor(delta / 86_400_000)}d ago`;
+    return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+};
+
+const formatMoment = (value: string): string => {
+    const date = asDate(value);
+    return date ? date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
+};
+
+const formatDuration = (seconds: number | null): string => {
+    if (seconds === null || seconds <= 0) return '0m';
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    if (hours > 0 && minutes > 0) return `${hours}h ${minutes}m`;
+    if (hours > 0) return `${hours}h`;
+    if (minutes > 0) return `${minutes}m`;
+    return `${seconds}s`;
+};
+
+const parseTagsInput = (value: string): string[] => {
+    const tags: string[] = [];
+    for (const part of value.split(',')) {
+        const tag = part.trim().slice(0, 40);
+        if (tag.length > 0 && !tags.includes(tag)) tags.push(tag);
+        if (tags.length >= 20) break;
+    }
+    return tags;
+};
+
+/* -------------------------------------------------------------------------- */
+/* Small presentational pieces                                                */
+/* -------------------------------------------------------------------------- */
+
+const Badge = ({ children, className }: { children: ReactNode; className: string }) => (
+    <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4 ${className}`}>
+        {children}
+    </span>
+);
+
+const StatusBadge = ({ status }: { status: TicketStatus }) => (
+    <Badge className={STATUS_BADGES[status]}>{STATUS_LABELS[status]}</Badge>
+);
+
+const PriorityBadge = ({ priority }: { priority: TicketPriority }) => (
+    <Badge className={PRIORITY_BADGES[priority]}>{PRIORITY_LABELS[priority]}</Badge>
+);
+
+const Field = ({ label, htmlFor, children }: { label: string; htmlFor?: string; children: ReactNode }) => (
+    <div className="flex flex-col gap-1">
+        <label className={LABEL} htmlFor={htmlFor}>{label}</label>
+        {children}
+    </div>
+);
+
+const Icon = ({ path, className = 'h-4 w-4' }: { path: string; className?: string }) => (
+    <svg
+        aria-hidden="true"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className={className}
+    >
+        <path d={path} />
+    </svg>
+);
+
+const PlusIcon = () => <Icon path="M12 5v14M5 12h14" className="h-3.5 w-3.5" />;
+const SearchIcon = () => <Icon path="M21 21l-4.3-4.3M11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z" className="h-4 w-4" />;
+const BackIcon = () => <Icon path="M15 18l-6-6 6-6" className="h-4 w-4" />;
+const TrashIcon = () => <Icon path="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" className="h-3.5 w-3.5" />;
+const ClockIcon = () => <Icon path="M12 8v4l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" className="h-4 w-4" />;
+const DownloadIcon = () => <Icon path="M12 3v12M7 10l5 5 5-5M4 21h16" className="h-3.5 w-3.5" />;
+const NoteIcon = () => <Icon path="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z" className="h-4 w-4" />;
+const TicketIcon = () => (
+    <Icon path="M3 9V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a3 3 0 0 0 0 6v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a3 3 0 0 0 0-6ZM13 5v2M13 11v2M13 17v2" className="h-4 w-4" />
+);
+
+/* -------------------------------------------------------------------------- */
+/* Tickets page                                                               */
+/* -------------------------------------------------------------------------- */
+
+export const TicketsPage = ({ apiBase, actor }: PageProps) => {
+    const base = typeof apiBase === 'string' && apiBase.startsWith('/api/p/')
+        ? apiBase.replace(/\/+$/, '')
+        : DEFAULT_API_BASE;
+
+    const [statusFilter, setStatusFilter] = useState<StatusFilter>('open');
+    const [priorityFilter, setPriorityFilter] = useState<'all' | TicketPriority>('all');
+    const [searchInput, setSearchInput] = useState('');
+    const [search, setSearch] = useState('');
+    const [refreshToken, setRefreshToken] = useState(0);
+    const refresh = useCallback(() => setRefreshToken(token => token + 1), []);
+
+    const [tickets, setTickets] = useState<Ticket[]>([]);
+    const [counts, setCounts] = useState<Counts>({ new: 0, in_progress: 0, waiting: 0, done: 0 });
+    const [listLoading, setListLoading] = useState(true);
+    const [listError, setListError] = useState<string | null>(null);
+    const [serverLevel, setServerLevel] = useState<string | null>(null);
+
+    const [selectedId, setSelectedId] = useState<string | null>(null);
+    const [detail, setDetail] = useState<TicketDetail | null>(null);
+    const [detailLoading, setDetailLoading] = useState(false);
+    const [detailError, setDetailError] = useState<string | null>(null);
+
+    const [form, setForm] = useState<TicketForm | null>(null);
+    const [saving, setSaving] = useState(false);
+    const [actionError, setActionError] = useState<string | null>(null);
+    const [notice, setNotice] = useState<string | null>(null);
+
+    const [noteText, setNoteText] = useState('');
+    const [noteInternal, setNoteInternal] = useState(true);
+    const [timeMinutes, setTimeMinutes] = useState('30');
+    const [timeNote, setTimeNote] = useState('');
+
+    const [confirmDelete, setConfirmDelete] = useState(false);
+
+    const [createOpen, setCreateOpen] = useState(false);
+    const [creating, setCreating] = useState(false);
+    const [createError, setCreateError] = useState<string | null>(null);
+    const [createForm, setCreateForm] = useState<TicketForm>({
+        title: '', type: 'standard', status: 'new', priority: 'normal', requesterName: '', requesterEmail: '', tags: '',
+    });
+
+    const [importing, setImporting] = useState(false);
+    const [importError, setImportError] = useState<string | null>(null);
+    const [importResult, setImportResult] = useState<{ tickets: number; notes: number; time: number; truncated: boolean } | null>(null);
+
+    const securityLevel = serverLevel ?? detail?.securityLevel ?? (typeof actor?.securityLevel === 'string' ? actor.securityLevel : 'viewer');
+    const canWrite = securityLevel !== 'viewer';
+    const isAdmin = securityLevel === 'administrator';
+
+    /* ------------------------------ read ---------------------------------- */
+
+    useEffect(() => {
+        const timer = setTimeout(() => setSearch(searchInput.trim()), 250);
+        return () => clearTimeout(timer);
+    }, [searchInput]);
+
+    useEffect(() => {
+        let disposed = false;
+        const controller = new AbortController();
+        setListLoading(true);
+        setListError(null);
+
+        const params = new URLSearchParams({ status: statusFilter, limit: '200' });
+        if (priorityFilter !== 'all') params.set('priority', priorityFilter);
+        if (search.length > 0) params.set('search', search);
+
+        void requestJson(`${base}/tickets?${params.toString()}`, { signal: controller.signal }).then(result => {
+            if (disposed) return;
+            if (!result.ok) {
+                setListError(result.error);
+                setListLoading(false);
+                return;
+            }
+            const body = isRecord(result.body) ? result.body : {};
+            const items = Array.isArray(body.items)
+                ? body.items.map(parseTicket).filter((ticket): ticket is Ticket => ticket !== null)
+                : [];
+            setTickets(items);
+            setCounts(parseCounts(body.counts));
+            setServerLevel(typeof body.securityLevel === 'string' ? body.securityLevel : null);
+            setListLoading(false);
+        });
+
+        return () => { disposed = true; controller.abort(); };
+    }, [base, statusFilter, priorityFilter, search, refreshToken]);
+
+    useEffect(() => {
+        if (!selectedId) {
+            setDetail(null);
+            setDetailError(null);
+            return;
+        }
+        let disposed = false;
+        const controller = new AbortController();
+        setDetailLoading(true);
+        setDetailError(null);
+
+        void requestJson(`${base}/tickets/${encodeURIComponent(selectedId)}`, { signal: controller.signal }).then(result => {
+            if (disposed) return;
+            if (!result.ok) {
+                setDetailError(result.error);
+                setDetailLoading(false);
+                if (result.error === 'not_found') setDetail(null);
+                return;
+            }
+            setDetail(parseDetail(result.body));
+            setDetailLoading(false);
+        });
+
+        return () => { disposed = true; controller.abort(); };
+    }, [base, selectedId, refreshToken]);
+
+    // Re-seed the edit form when the open ticket changes (or the server confirms a save).
+    useEffect(() => {
+        if (!detail) return;
+        setForm({
+            title: detail.item.title,
+            type: detail.item.type,
+            status: detail.item.status,
+            priority: detail.item.priority,
+            requesterName: detail.item.requester_name,
+            requesterEmail: detail.item.requester_email,
+            tags: detail.item.tags.join(', '),
+        });
+        setConfirmDelete(false);
+        setNoteText('');
+        setTimeNote('');
+    }, [detail?.item.id, detail?.item.updated_at]);
+
+    const selectTicket = (id: string) => {
+        setActionError(null);
+        setNotice(null);
+        setConfirmDelete(false);
+        setSelectedId(id);
+    };
+
+    const totalLoggedSeconds = useMemo(
+        () => (detail?.timeEntries ?? []).reduce((sum, entry) => sum + (entry.duration_seconds ?? 0), 0),
+        [detail],
+    );
+
+    const visibleCount = useMemo(() => {
+        if (statusFilter === 'all') return counts.new + counts.in_progress + counts.waiting + counts.done;
+        if (statusFilter === 'open') return counts.new + counts.in_progress + counts.waiting;
+        return counts[statusFilter];
+    }, [counts, statusFilter]);
+
+    /* ------------------------------ writes -------------------------------- */
+
+    const saveTicket = async () => {
+        if (!detail || !form) return;
+        setSaving(true);
+        setActionError(null);
+        setNotice(null);
+        const result = await requestJson(`${base}/tickets/${encodeURIComponent(detail.item.id)}`, {
+            method: 'PATCH',
+            body: {
+                title: form.title,
+                type: form.type,
+                status: form.status,
+                priority: form.priority,
+                requesterName: form.requesterName.length > 0 ? form.requesterName : null,
+                requesterEmail: form.requesterEmail.length > 0 ? form.requesterEmail : null,
+                tags: parseTagsInput(form.tags),
+            },
+        });
+        setSaving(false);
+        if (!result.ok) {
+            setActionError(result.error);
+            return;
+        }
+        setNotice('Ticket saved.');
+        refresh();
+    };
+
+    const addNote = async () => {
+        if (!detail || noteText.trim().length === 0) return;
+        setSaving(true);
+        setActionError(null);
+        setNotice(null);
+        const result = await requestJson(`${base}/tickets/${encodeURIComponent(detail.item.id)}/notes`, {
+            method: 'POST',
+            body: { content: noteText.trim(), isInternal: noteInternal },
+        });
+        setSaving(false);
+        if (!result.ok) {
+            setActionError(result.error);
+            return;
+        }
+        setNoteText('');
+        setNotice('Note added.');
+        refresh();
+    };
+
+    const removeNote = async (noteId: string) => {
+        if (!detail) return;
+        setSaving(true);
+        setActionError(null);
+        setNotice(null);
+        const result = await requestJson(
+            `${base}/tickets/${encodeURIComponent(detail.item.id)}/notes/${encodeURIComponent(noteId)}`,
+            { method: 'DELETE' },
+        );
+        setSaving(false);
+        if (!result.ok) setActionError(result.error);
+        else refresh();
+    };
+
+    const logTime = async (seconds: number) => {
+        if (!detail || !Number.isFinite(seconds) || seconds <= 0) return;
+        setSaving(true);
+        setActionError(null);
+        setNotice(null);
+        const result = await requestJson(`${base}/tickets/${encodeURIComponent(detail.item.id)}/time`, {
+            method: 'POST',
+            body: {
+                durationSeconds: Math.round(seconds),
+                note: timeNote.trim().length > 0 ? timeNote.trim() : undefined,
+            },
+        });
+        setSaving(false);
+        if (!result.ok) {
+            setActionError(result.error);
+            return;
+        }
+        setTimeNote('');
+        setNotice('Time logged.');
+        refresh();
+    };
+
+    const logCustomTime = () => {
+        const minutes = Number.parseFloat(timeMinutes);
+        if (!Number.isFinite(minutes) || minutes <= 0) {
+            setActionError('Enter a positive number of minutes.');
+            return;
+        }
+        void logTime(minutes * 60);
+    };
+
+    const removeTime = async (entryId: string) => {
+        if (!detail) return;
+        setSaving(true);
+        setActionError(null);
+        setNotice(null);
+        const result = await requestJson(
+            `${base}/tickets/${encodeURIComponent(detail.item.id)}/time/${encodeURIComponent(entryId)}`,
+            { method: 'DELETE' },
+        );
+        setSaving(false);
+        if (!result.ok) setActionError(result.error);
+        else refresh();
+    };
+
+    const removeTicket = async () => {
+        if (!detail) return;
+        setSaving(true);
+        setActionError(null);
+        setNotice(null);
+        const result = await requestJson(`${base}/tickets/${encodeURIComponent(detail.item.id)}`, { method: 'DELETE' });
+        setSaving(false);
+        if (!result.ok) {
+            setActionError(result.error);
+            return;
+        }
+        setDetail(null);
+        setSelectedId(null);
+        setConfirmDelete(false);
+        setNotice('Ticket deleted.');
+        refresh();
+    };
+
+    const createTicket = async () => {
+        if (createForm.title.trim().length === 0) {
+            setCreateError('A title is required.');
+            return;
+        }
+        setCreating(true);
+        setCreateError(null);
+        const result = await requestJson(`${base}/tickets`, {
+            method: 'POST',
+            body: {
+                title: createForm.title.trim(),
+                type: createForm.type,
+                status: createForm.status,
+                priority: createForm.priority,
+                requesterName: createForm.requesterName.trim() || undefined,
+                requesterEmail: createForm.requesterEmail.trim() || undefined,
+                tags: parseTagsInput(createForm.tags),
+            },
+        });
+        setCreating(false);
+        if (!result.ok) {
+            setCreateError(result.error);
+            return;
+        }
+        const created = parseTicket(isRecord(result.body) ? result.body.item : null);
+        setCreateOpen(false);
+        setCreateForm({ title: '', type: 'standard', status: 'new', priority: 'normal', requesterName: '', requesterEmail: '', tags: '' });
+        setNotice('Ticket created.');
+        if (created) setSelectedId(created.id);
+        refresh();
+    };
+
+    const importLegacy = async () => {
+        setImporting(true);
+        setImportError(null);
+        setImportResult(null);
+        const result = await requestJson(`${base}/import-legacy`, { method: 'POST', body: {} });
+        setImporting(false);
+        if (!result.ok) {
+            setImportError(result.error);
+            return;
+        }
+        const body = isRecord(result.body) ? result.body : {};
+        setImportResult({
+            tickets: asCount(body.importedTickets),
+            notes: asCount(body.importedNotes),
+            time: asCount(body.importedTimeEntries),
+            truncated: body.truncated === true,
+        });
+        refresh();
+    };
+
+    /* ------------------------------ render -------------------------------- */
+
+    return (
+        <section className="app-panel flex flex-col gap-4 p-4 sm:p-5" data-plugin-page="tickets-home">
+            <style>{`
+[data-tickets-split]{display:grid;gap:1rem;align-items:start;grid-template-columns:minmax(0,1fr);}
+@media (min-width:1024px){[data-tickets-split]{grid-template-columns:minmax(0,22rem) minmax(0,1fr);}}
+[data-tickets-scroll]{max-height:calc(100vh - 16rem);overflow-y:auto;}
+`}</style>
+
+            <section className={`${CARD} p-4 sm:p-5`}>
+                <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="flex min-w-0 flex-col gap-1">
+                        <p className="app-eyebrow flex items-center gap-1.5">
+                            <TicketIcon /> Tickets
+                        </p>
+                        <h1 className="app-title">Helpdesk queue</h1>
+                        <p className="app-subtitle">
+                            Shared ticket queue for the team, with a notes thread and logged time.
+                            {!canWrite ? ' Your account has read-only access.' : ''}
+                        </p>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        {isAdmin ? (
+                            <button
+                                type="button"
+                                className={SECONDARY_BUTTON}
+                                onClick={() => void importLegacy()}
+                                disabled={importing}
+                            >
+                                <DownloadIcon /> {importing ? 'Importing…' : 'Import legacy tickets'}
+                            </button>
+                        ) : null}
+                        {canWrite ? (
+                            <button
+                                type="button"
+                                className={PRIMARY_BUTTON}
+                                onClick={() => { setCreateError(null); setCreateOpen(true); }}
+                            >
+                                <PlusIcon /> New Ticket
+                            </button>
+                        ) : null}
+                    </div>
+                </header>
+
+                {importError ? (
+                    <p role="alert" className="mt-3 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-2 text-xs leading-5 text-red-700 dark:text-red-300">
+                        Legacy import failed: {errorCopy(importError)}
+                    </p>
+                ) : null}
+                {importResult ? (
+                    <p className="mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-xs leading-5 text-emerald-700 dark:text-emerald-300">
+                        Imported {importResult.tickets} ticket{importResult.tickets === 1 ? '' : 's'}, {importResult.notes} note
+                        {importResult.notes === 1 ? '' : 's'} and {importResult.time} time entr{importResult.time === 1 ? 'y' : 'ies'}.
+                        {importResult.truncated ? ' The legacy export was truncated; run the import again after cleaning up.' : ''}
+                    </p>
+                ) : null}
+
+                <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center">
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <span className="shrink-0 text-zinc-400"><SearchIcon /></span>
+                        <label className="sr-only" htmlFor="tickets-search">Search tickets</label>
+                        <input
+                            id="tickets-search"
+                            type="search"
+                            className={INPUT}
+                            placeholder="Search title, number or requester…"
+                            value={searchInput}
+                            onChange={event => setSearchInput(event.target.value)}
+                        />
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                        <label className="sr-only" htmlFor="tickets-priority">Priority filter</label>
+                        <select
+                            id="tickets-priority"
+                            className={INPUT}
+                            style={{ width: '10.5rem' }}
+                            value={priorityFilter}
+                            onChange={event => setPriorityFilter(event.target.value === 'all' ? 'all' : asPriority(event.target.value))}
+                        >
+                            <option value="all">All priorities</option>
+                            {PRIORITY_VALUES.map(priority => (
+                                <option key={priority} value={priority}>{PRIORITY_LABELS[priority]}</option>
+                            ))}
+                        </select>
+                    </div>
+                </div>
+
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                    {FILTERS.map(filter => {
+                        const active = statusFilter === filter.id;
+                        const badgeCount = filter.id === 'all'
+                            ? counts.new + counts.in_progress + counts.waiting + counts.done
+                            : filter.id === 'open'
+                                ? counts.new + counts.in_progress + counts.waiting
+                                : counts[filter.id];
+                        return (
+                            <button
+                                key={filter.id}
+                                type="button"
+                                onClick={() => setStatusFilter(filter.id)}
+                                aria-pressed={active}
+                                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                                    active
+                                        ? 'border-blue-500/30 bg-blue-500/10 text-blue-600 dark:text-blue-400'
+                                        : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                                }`}
+                            >
+                                {filter.label}
+                                <span className="text-[10px] text-zinc-400">{badgeCount}</span>
+                            </button>
+                        );
+                    })}
+                </div>
+            </section>
+
+            <div data-tickets-split>
+                <section className={`${CARD} p-3 ${selectedId ? 'hidden lg:flex' : 'flex'} min-w-0 flex-col gap-2`}>
+                    <div className="flex items-center justify-between px-1">
+                        <p className="app-section-label">Queue</p>
+                        <span className="text-[11px] text-zinc-500" data-tickets-count>
+                            {listLoading ? 'Loading…' : `${visibleCount} ticket${visibleCount === 1 ? '' : 's'}`}
+                        </span>
+                    </div>
+
+                    {listError ? (
+                        <p role="alert" className="app-panel-muted px-2.5 py-3 text-xs leading-5 text-red-600 dark:text-red-400">
+                            {errorCopy(listError)}
+                        </p>
+                    ) : listLoading ? (
+                        <p className="p-6 text-center text-xs leading-5 text-zinc-500">Loading tickets…</p>
+                    ) : tickets.length === 0 ? (
+                        <div className="app-panel-muted px-3 py-4 text-center">
+                            <p className="text-xs font-medium text-zinc-700 dark:text-zinc-300">No tickets here</p>
+                            <p className="mt-1 text-[11px] leading-5 text-zinc-500">
+                                {search.length > 0 ? 'Nothing matches this search.' : 'Create the first ticket for this filter.'}
+                            </p>
+                        </div>
+                    ) : (
+                        <ul className="flex flex-col gap-1" data-tickets-scroll data-ticket-list>
+                            {tickets.map(ticket => {
+                                const active = ticket.id === selectedId;
+                                return (
+                                    <li key={ticket.id} className="min-w-0">
+                                        <button
+                                            type="button"
+                                            onClick={() => selectTicket(ticket.id)}
+                                            className={`flex w-full flex-col gap-1 rounded-lg border px-2.5 py-2 text-left transition ${
+                                                active
+                                                    ? 'border-blue-500/30 bg-blue-500/5'
+                                                    : 'border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-900'
+                                            }`}
+                                        >
+                                            <span className="flex items-center justify-between gap-2">
+                                                <span className="font-mono text-[11px] text-zinc-500">{ticket.ticket_number}</span>
+                                                <span className="text-[10px] text-zinc-400">{formatWhen(ticket.updated_at)}</span>
+                                            </span>
+                                            <span className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">{ticket.title}</span>
+                                            <span className="flex flex-wrap items-center gap-1">
+                                                <StatusBadge status={ticket.status} />
+                                                <PriorityBadge priority={ticket.priority} />
+                                                {ticket.type === 'internal' ? (
+                                                    <Badge className="border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300">Internal</Badge>
+                                                ) : null}
+                                            </span>
+                                            {ticket.requester_name.length > 0 ? (
+                                                <span className="truncate text-[11px] text-zinc-500">{ticket.requester_name}</span>
+                                            ) : null}
+                                        </button>
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                    )}
+                </section>
+
+                <section className={`${selectedId ? 'flex' : 'hidden lg:flex'} min-w-0 flex-col gap-4`}>
+                    {!selectedId ? (
+                        <div className={`${CARD} flex flex-col items-center justify-center gap-2 p-10 text-center`}>
+                            <span className="text-zinc-400"><TicketIcon /></span>
+                            <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Select a ticket</p>
+                            <p className="max-w-sm text-xs leading-5 text-zinc-500">
+                                Pick a ticket from the queue to read its notes, log time and update its status.
+                            </p>
+                        </div>
+                    ) : detailLoading && !detail ? (
+                        <div className={`${CARD} p-4`}>
+                            <p className="text-xs leading-5 text-zinc-500">Loading ticket…</p>
+                        </div>
+                    ) : detailError && !detail ? (
+                        <div className={`${CARD} flex flex-col gap-2 p-4`}>
+                            <p role="alert" className="text-xs leading-5 text-red-600 dark:text-red-400">{errorCopy(detailError)}</p>
+                            <div className="flex gap-2">
+                                <button type="button" className={SECONDARY_BUTTON} onClick={refresh}>Retry</button>
+                                <button type="button" className={SECONDARY_BUTTON} onClick={() => setSelectedId(null)}>Back to queue</button>
+                            </div>
+                        </div>
+                    ) : detail && form ? (
+                        <div className="flex flex-col gap-4">
+                            <div className={`${CARD} p-4 sm:p-5`}>
+                                <div className="flex items-start justify-between gap-3">
+                                    <div className="flex min-w-0 items-start gap-2">
+                                        <button
+                                            type="button"
+                                            className="mt-0.5 rounded-md p-1 text-zinc-500 transition hover:bg-zinc-100 dark:hover:bg-zinc-800 lg:hidden"
+                                            onClick={() => setSelectedId(null)}
+                                            aria-label="Back to queue"
+                                        >
+                                            <BackIcon />
+                                        </button>
+                                        <div className="min-w-0">
+                                            <p className="font-mono text-[11px] text-zinc-500">{detail.item.ticket_number}</p>
+                                            <h2 className="app-title truncate">{detail.item.title}</h2>
+                                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                                <StatusBadge status={detail.item.status} />
+                                                <PriorityBadge priority={detail.item.priority} />
+                                                <Badge className="border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300">
+                                                    {TYPE_LABELS[detail.item.type]}
+                                                </Badge>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    {canWrite ? (
+                                        <button
+                                            type="button"
+                                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-red-500/30 bg-red-500/5 px-2.5 py-1.5 text-xs font-medium text-red-700 transition hover:bg-red-500/10 dark:text-red-300"
+                                            onClick={() => setConfirmDelete(true)}
+                                        >
+                                            <TrashIcon /> Delete
+                                        </button>
+                                    ) : null}
+                                </div>
+
+                                <p className="mt-2 text-[11px] leading-5 text-zinc-500">
+                                    Created {formatMoment(detail.item.created_at)} · Updated {formatWhen(detail.item.updated_at)}
+                                    {detail.item.closed_at ? ` · Closed ${formatMoment(detail.item.closed_at)}` : ''}
+                                </p>
+
+                                {confirmDelete ? (
+                                    <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/5 px-2.5 py-2">
+                                        <span className="text-xs text-red-700 dark:text-red-300">
+                                            Delete {detail.item.ticket_number} and all of its notes and time entries?
+                                        </span>
+                                        <button type="button" className={DANGER_BUTTON} onClick={() => void removeTicket()} disabled={saving}>
+                                            Delete ticket
+                                        </button>
+                                        <button type="button" className={SECONDARY_BUTTON} onClick={() => setConfirmDelete(false)} disabled={saving}>
+                                            Cancel
+                                        </button>
+                                    </div>
+                                ) : null}
+
+                                {actionError ? (
+                                    <p role="alert" className="mt-3 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-2 text-xs leading-5 text-red-700 dark:text-red-300">
+                                        {errorCopy(actionError)}
+                                    </p>
+                                ) : null}
+                                {notice ? (
+                                    <p className="mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-xs leading-5 text-emerald-700 dark:text-emerald-300">
+                                        {notice}
+                                    </p>
+                                ) : null}
+
+                                <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                                    <div className="sm:col-span-2">
+                                        <Field label="Title" htmlFor="ticket-title">
+                                            <input
+                                                id="ticket-title"
+                                                className={INPUT}
+                                                value={form.title}
+                                                maxLength={200}
+                                                disabled={!canWrite}
+                                                onChange={event => setForm(current => current ? { ...current, title: event.target.value } : current)}
+                                            />
+                                        </Field>
+                                    </div>
+                                    <Field label="Status" htmlFor="ticket-status">
+                                        <select
+                                            id="ticket-status"
+                                            className={INPUT}
+                                            value={form.status}
+                                            disabled={!canWrite}
+                                            onChange={event => setForm(current => current ? { ...current, status: asStatus(event.target.value) } : current)}
+                                        >
+                                            {STATUS_VALUES.map(status => (
+                                                <option key={status} value={status}>{STATUS_LABELS[status]}</option>
+                                            ))}
+                                        </select>
+                                    </Field>
+                                    <Field label="Priority" htmlFor="ticket-priority">
+                                        <select
+                                            id="ticket-priority"
+                                            className={INPUT}
+                                            value={form.priority}
+                                            disabled={!canWrite}
+                                            onChange={event => setForm(current => current ? { ...current, priority: asPriority(event.target.value) } : current)}
+                                        >
+                                            {PRIORITY_VALUES.map(priority => (
+                                                <option key={priority} value={priority}>{PRIORITY_LABELS[priority]}</option>
+                                            ))}
+                                        </select>
+                                    </Field>
+                                    <Field label="Requester" htmlFor="ticket-requester">
+                                        <input
+                                            id="ticket-requester"
+                                            className={INPUT}
+                                            value={form.requesterName}
+                                            maxLength={120}
+                                            disabled={!canWrite}
+                                            placeholder="Full name"
+                                            onChange={event => setForm(current => current ? { ...current, requesterName: event.target.value } : current)}
+                                        />
+                                    </Field>
+                                    <Field label="Requester e-mail" htmlFor="ticket-email">
+                                        <input
+                                            id="ticket-email"
+                                            className={INPUT}
+                                            type="email"
+                                            value={form.requesterEmail}
+                                            maxLength={200}
+                                            disabled={!canWrite}
+                                            placeholder="name@example.com"
+                                            onChange={event => setForm(current => current ? { ...current, requesterEmail: event.target.value } : current)}
+                                        />
+                                    </Field>
+                                    <Field label="Type" htmlFor="ticket-type">
+                                        <select
+                                            id="ticket-type"
+                                            className={INPUT}
+                                            value={form.type}
+                                            disabled={!canWrite}
+                                            onChange={event => setForm(current => current ? { ...current, type: asType(event.target.value) } : current)}
+                                        >
+                                            {TYPE_VALUES.map(type => (
+                                                <option key={type} value={type}>{TYPE_LABELS[type]}</option>
+                                            ))}
+                                        </select>
+                                    </Field>
+                                    <Field label="Tags (comma separated)" htmlFor="ticket-tags">
+                                        <input
+                                            id="ticket-tags"
+                                            className={INPUT}
+                                            value={form.tags}
+                                            maxLength={400}
+                                            disabled={!canWrite}
+                                            placeholder="hardware, network"
+                                            onChange={event => setForm(current => current ? { ...current, tags: event.target.value } : current)}
+                                        />
+                                    </Field>
+                                </div>
+
+                                {canWrite ? (
+                                    <div className="mt-3 flex justify-end">
+                                        <button type="button" className={PRIMARY_BUTTON} onClick={() => void saveTicket()} disabled={saving}>
+                                            {saving ? 'Saving…' : 'Save changes'}
+                                        </button>
+                                    </div>
+                                ) : null}
+                            </div>
+
+                            <div className={`${CARD} p-4 sm:p-5`}>
+                                <div className="flex items-center justify-between gap-2">
+                                    <h3 className="flex items-center gap-1.5 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                                        <NoteIcon /> Notes
+                                    </h3>
+                                    <span className="text-[11px] text-zinc-500">
+                                        {detail.notes.length === 1 ? '1 note' : `${detail.notes.length} notes`}
+                                    </span>
+                                </div>
+
+                                {canWrite ? (
+                                    <div className="mt-3 flex flex-col gap-2">
+                                        <label className="sr-only" htmlFor="ticket-note">New note</label>
+                                        <textarea
+                                            id="ticket-note"
+                                            className={INPUT}
+                                            style={{ minHeight: '5rem' }}
+                                            value={noteText}
+                                            maxLength={5000}
+                                            placeholder="Add an update for the ticket thread…"
+                                            onChange={event => setNoteText(event.target.value)}
+                                        />
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-300">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={noteInternal}
+                                                    onChange={event => setNoteInternal(event.target.checked)}
+                                                />
+                                                Internal note
+                                            </label>
+                                            <button
+                                                type="button"
+                                                className={PRIMARY_BUTTON}
+                                                onClick={() => void addNote()}
+                                                disabled={saving || noteText.trim().length === 0}
+                                            >
+                                                Add note
+                                            </button>
+                                        </div>
+                                    </div>
+                                ) : null}
+
+                                {detail.notes.length === 0 ? (
+                                    <p className="mt-3 text-xs leading-5 text-zinc-500">No notes yet.</p>
+                                ) : (
+                                    <ul className="mt-3 flex flex-col gap-2">
+                                        {detail.notes.map(note => (
+                                            <li key={note.id} className={`${SUB_CARD} flex flex-col gap-1`}>
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                        <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100">{note.author}</span>
+                                                        {note.is_internal ? (
+                                                            <Badge className="border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-300">Internal</Badge>
+                                                        ) : (
+                                                            <Badge className="border-blue-500/30 bg-blue-500/10 text-blue-600 dark:text-blue-400">Public</Badge>
+                                                        )}
+                                                        <span className="text-[10px] text-zinc-400">{formatMoment(note.created_at)}</span>
+                                                    </div>
+                                                    {canWrite ? (
+                                                        <button
+                                                            type="button"
+                                                            className="rounded-md p-1 text-zinc-400 transition hover:bg-red-500/10 hover:text-red-600"
+                                                            onClick={() => void removeNote(note.id)}
+                                                            disabled={saving}
+                                                            aria-label="Delete note"
+                                                        >
+                                                            <TrashIcon />
+                                                        </button>
+                                                    ) : null}
+                                                </div>
+                                                <p className="whitespace-pre-wrap break-words text-xs leading-5 text-zinc-700 dark:text-zinc-300">
+                                                    {note.content}
+                                                </p>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                )}
+                            </div>
+
+                            <div className={`${CARD} p-4 sm:p-5`}>
+                                <div className="flex items-center justify-between gap-2">
+                                    <h3 className="flex items-center gap-1.5 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                                        <ClockIcon /> Time tracked
+                                    </h3>
+                                    <span className="text-[11px] text-zinc-500" data-tickets-total-time>
+                                        {formatDuration(totalLoggedSeconds)} total
+                                    </span>
+                                </div>
+
+                                {canWrite ? (
+                                    <div className="mt-3 flex flex-col gap-2">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            {[15, 30, 60].map(minutes => (
+                                                <button
+                                                    key={minutes}
+                                                    type="button"
+                                                    className={SECONDARY_BUTTON}
+                                                    onClick={() => void logTime(minutes * 60)}
+                                                    disabled={saving}
+                                                >
+                                                    +{minutes}m
+                                                </button>
+                                            ))}
+                                            <label className="sr-only" htmlFor="ticket-minutes">Custom minutes</label>
+                                            <input
+                                                id="ticket-minutes"
+                                                type="number"
+                                                min="1"
+                                                max="10080"
+                                                className={INPUT}
+                                                style={{ width: '6rem' }}
+                                                value={timeMinutes}
+                                                onChange={event => setTimeMinutes(event.target.value)}
+                                            />
+                                            <button type="button" className={PRIMARY_BUTTON} onClick={logCustomTime} disabled={saving}>
+                                                Log time
+                                            </button>
+                                        </div>
+                                        <label className="sr-only" htmlFor="ticket-time-note">Time note</label>
+                                        <input
+                                            id="ticket-time-note"
+                                            className={INPUT}
+                                            value={timeNote}
+                                            maxLength={500}
+                                            placeholder="What did you work on? (optional)"
+                                            onChange={event => setTimeNote(event.target.value)}
+                                        />
+                                    </div>
+                                ) : null}
+
+                                {detail.timeEntries.length === 0 ? (
+                                    <p className="mt-3 text-xs leading-5 text-zinc-500">No time logged yet.</p>
+                                ) : (
+                                    <ul className="mt-3 flex flex-col gap-1.5">
+                                        {detail.timeEntries.map(entry => (
+                                            <li key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 px-2.5 py-2 dark:border-zinc-800">
+                                                <div className="min-w-0">
+                                                    <p className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                                                        {formatDuration(entry.duration_seconds)}
+                                                        <span className="ml-2 text-[10px] font-normal text-zinc-400">{formatMoment(entry.start_at)}</span>
+                                                    </p>
+                                                    {entry.note.length > 0 ? (
+                                                        <p className="mt-0.5 truncate text-[11px] leading-4 text-zinc-500">{entry.note}</p>
+                                                    ) : null}
+                                                </div>
+                                                {canWrite ? (
+                                                    <button
+                                                        type="button"
+                                                        className="rounded-md p-1 text-zinc-400 transition hover:bg-red-500/10 hover:text-red-600"
+                                                        onClick={() => void removeTime(entry.id)}
+                                                        disabled={saving}
+                                                        aria-label="Delete time entry"
+                                                    >
+                                                        <TrashIcon />
+                                                    </button>
+                                                ) : null}
+                                            </li>
+                                        ))}
+                                    </ul>
+                                )}
+                            </div>
+                        </div>
+                    ) : null}
+                </section>
+            </div>
+
+            {createOpen ? (
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="tickets-create-title">
+                    <button
+                        type="button"
+                        aria-label="Close new ticket dialog"
+                        className="absolute inset-0"
+                        style={{ backgroundColor: 'rgba(9, 9, 11, 0.6)' }}
+                        onClick={() => setCreateOpen(false)}
+                    />
+                    <div className={`${CARD} relative my-auto w-full max-w-lg p-5 shadow-2xl`}>
+                        <h2 id="tickets-create-title" className="app-title">New ticket</h2>
+                        <p className="app-subtitle">Add a ticket to the shared helpdesk queue.</p>
+
+                        {createError ? (
+                            <p role="alert" className="mt-3 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-2 text-xs leading-5 text-red-700 dark:text-red-300">
+                                {errorCopy(createError)}
+                            </p>
+                        ) : null}
+
+                        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                            <div className="sm:col-span-2">
+                                <Field label="Title" htmlFor="create-title">
+                                    <input
+                                        id="create-title"
+                                        className={INPUT}
+                                        value={createForm.title}
+                                        maxLength={200}
+                                        autoFocus
+                                        placeholder="Short summary of the issue"
+                                        onChange={event => setCreateForm(current => ({ ...current, title: event.target.value }))}
+                                    />
+                                </Field>
+                            </div>
+                            <Field label="Requester" htmlFor="create-requester">
+                                <input
+                                    id="create-requester"
+                                    className={INPUT}
+                                    value={createForm.requesterName}
+                                    maxLength={120}
+                                    placeholder="Full name"
+                                    onChange={event => setCreateForm(current => ({ ...current, requesterName: event.target.value }))}
+                                />
+                            </Field>
+                            <Field label="Requester e-mail" htmlFor="create-email">
+                                <input
+                                    id="create-email"
+                                    className={INPUT}
+                                    type="email"
+                                    value={createForm.requesterEmail}
+                                    maxLength={200}
+                                    placeholder="name@example.com"
+                                    onChange={event => setCreateForm(current => ({ ...current, requesterEmail: event.target.value }))}
+                                />
+                            </Field>
+                            <Field label="Status" htmlFor="create-status">
+                                <select
+                                    id="create-status"
+                                    className={INPUT}
+                                    value={createForm.status}
+                                    onChange={event => setCreateForm(current => ({ ...current, status: asStatus(event.target.value) }))}
+                                >
+                                    {STATUS_VALUES.map(status => (
+                                        <option key={status} value={status}>{STATUS_LABELS[status]}</option>
+                                    ))}
+                                </select>
+                            </Field>
+                            <Field label="Priority" htmlFor="create-priority">
+                                <select
+                                    id="create-priority"
+                                    className={INPUT}
+                                    value={createForm.priority}
+                                    onChange={event => setCreateForm(current => ({ ...current, priority: asPriority(event.target.value) }))}
+                                >
+                                    {PRIORITY_VALUES.map(priority => (
+                                        <option key={priority} value={priority}>{PRIORITY_LABELS[priority]}</option>
+                                    ))}
+                                </select>
+                            </Field>
+                            <Field label="Type" htmlFor="create-type">
+                                <select
+                                    id="create-type"
+                                    className={INPUT}
+                                    value={createForm.type}
+                                    onChange={event => setCreateForm(current => ({ ...current, type: asType(event.target.value) }))}
+                                >
+                                    {TYPE_VALUES.map(type => (
+                                        <option key={type} value={type}>{TYPE_LABELS[type]}</option>
+                                    ))}
+                                </select>
+                            </Field>
+                            <Field label="Tags (comma separated)" htmlFor="create-tags">
+                                <input
+                                    id="create-tags"
+                                    className={INPUT}
+                                    value={createForm.tags}
+                                    maxLength={400}
+                                    placeholder="hardware, network"
+                                    onChange={event => setCreateForm(current => ({ ...current, tags: event.target.value }))}
+                                />
+                            </Field>
+                        </div>
+
+                        <div className="mt-4 flex justify-end gap-2">
+                            <button type="button" className={SECONDARY_BUTTON} onClick={() => setCreateOpen(false)} disabled={creating}>
+                                Cancel
+                            </button>
+                            <button type="button" className={PRIMARY_BUTTON} onClick={() => void createTicket()} disabled={creating}>
+                                {creating ? 'Creating…' : 'Create ticket'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            ) : null}
+        </section>
+    );
+};
+
+/* -------------------------------------------------------------------------- */
+/* Dashboard widget                                                           */
+/* -------------------------------------------------------------------------- */
+
+export const TicketsSummaryWidget = ({ accountDisplayName }: WidgetProps) => {
+    const [stats, setStats] = useState<StatsPayload | null>(null);
+    const [failed, setFailed] = useState(false);
+
+    useEffect(() => {
+        let disposed = false;
+        const controller = new AbortController();
+        void requestJson(`${DEFAULT_API_BASE}/stats`, { signal: controller.signal }).then(result => {
+            if (disposed) return;
+            if (!result.ok) {
+                setFailed(true);
+                return;
+            }
+            const body = isRecord(result.body) ? result.body : {};
+            const recent = Array.isArray(body.recent)
+                ? body.recent.map(parseTicket).filter((ticket): ticket is Ticket => ticket !== null).slice(0, 5)
+                : [];
+            const parsedCounts = parseCounts(body.counts);
+            setStats({
+                counts: {
+                    ...parsedCounts,
+                    open: asCount(isRecord(body.counts) ? body.counts.open : undefined),
+                },
+                recent,
+            });
+        });
+        return () => { disposed = true; controller.abort(); };
+    }, []);
+
+    const who = typeof accountDisplayName === 'string' && accountDisplayName.trim().length > 0
+        ? accountDisplayName.trim().slice(0, 80)
+        : 'this workspace';
+
+    const tiles: Array<{ label: string; value: number; accent: string }> = stats ? [
+        { label: 'Open', value: stats.counts.open, accent: 'text-blue-600 dark:text-blue-400' },
+        { label: 'New', value: stats.counts.new, accent: 'text-blue-600 dark:text-blue-400' },
+        { label: 'In Progress', value: stats.counts.in_progress, accent: 'text-emerald-600 dark:text-emerald-300' },
+        { label: 'Waiting', value: stats.counts.waiting, accent: 'text-amber-600 dark:text-amber-300' },
+        { label: 'Done', value: stats.counts.done, accent: 'text-zinc-500' },
+    ] : [];
+
+    return (
+        <section className="app-panel flex h-full flex-col gap-2 p-4" data-plugin-extension="tickets-summary">
+            <header className="flex flex-col gap-0.5">
+                <p className="app-eyebrow">Tickets</p>
+                <h3 className="app-title">Helpdesk queue</h3>
+            </header>
+
+            {failed ? (
+                <p className="app-subtitle">The ticket queue is unavailable right now.</p>
+            ) : !stats ? (
+                <p className="app-subtitle" data-tickets-summary-loading>Loading…</p>
+            ) : (
+                <>
+                    <p className="app-subtitle" data-tickets-summary-open={stats.counts.open}>
+                        {stats.counts.open === 1 ? '1 open ticket' : `${stats.counts.open} open tickets`} for {who}.
+                    </p>
+                    <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(4.5rem, 1fr))' }}>
+                        {tiles.map(tile => (
+                            <div key={tile.label} className="rounded-lg border border-zinc-200 px-2 py-1.5 dark:border-zinc-800">
+                                <p className={`text-lg font-semibold leading-6 ${tile.accent}`}>{tile.value}</p>
+                                <p className="text-[10px] uppercase tracking-wide text-zinc-400">{tile.label}</p>
+                            </div>
+                        ))}
+                    </div>
+                    {stats.recent.length > 0 ? (
+                        <ul className="flex flex-col gap-1" data-tickets-summary-recent>
+                            {stats.recent.map(ticket => (
+                                <li key={ticket.id} className="flex items-center justify-between gap-2">
+                                    <a
+                                        href="/p/plugin.tickets"
+                                        className="truncate text-xs text-zinc-700 hover:text-blue-600 hover:underline dark:text-zinc-300"
+                                    >
+                                        <span className="font-mono text-[10px] text-zinc-400">{ticket.ticket_number}</span>{' '}
+                                        {ticket.title}
+                                    </a>
+                                    <span className="shrink-0 text-[10px] text-zinc-400">{formatWhen(ticket.updated_at)}</span>
+                                </li>
+                            ))}
+                        </ul>
+                    ) : (
+                        <p className="text-xs leading-5 text-zinc-500">No tickets yet.</p>
+                    )}
+                </>
+            )}
+
+            <a href="/p/plugin.tickets" className="mt-2 text-xs font-medium text-blue-600 underline-offset-2 hover:underline dark:text-blue-400">
+                Open Tickets
+            </a>
+        </section>
+    );
+};
+
+/* -------------------------------------------------------------------------- */
+/* Runtime bundle export                                                      */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The documented runtime bundle shape: `export default { extensions: { <kind>: [{ id, component }] } }`. Ids match
+ * `sidecar.plugin.json` (`pages[].id`, `extensions.dashboardWidgets[].id`); the host resolves the component for the
+ * matched id and mounts it inside its own error boundary.
+ */
+export const extensions = {
+    pages: [{ id: 'tickets-home', component: TicketsPage }],
+    dashboardWidgets: [{ id: 'tickets-summary', component: TicketsSummaryWidget }],
+};
+
+export default { extensions };

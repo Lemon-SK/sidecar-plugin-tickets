@@ -1,0 +1,52 @@
+{
+  "id": "plugin.tickets",
+  "name": "Tickets",
+  "description": "Shared IT helpdesk ticket queue, notes thread, time tracking, dashboard summary widget, and one-click legacy ticket import.",
+  "version": "1.0.0",
+  "sidecarCompat": "^1.1.0",
+  "defaultState": "disabled",
+  "permissions": ["read", "write"],
+  "storage": { "schema": true, "kv": false },
+  "extensionPoints": {
+    "nav": ["tickets-nav"],
+    "dashboardWidgets": ["tickets-summary"],
+    "aiContextProviders": ["tickets-context"]
+  },
+  "pages": [
+    {
+      "id": "tickets-home",
+      "path": "",
+      "label": "Tickets",
+      "description": "Shared helpdesk ticket queue with notes thread and time tracking.",
+      "requiresPermission": "read"
+    }
+  ],
+  "apiRoutes": [
+    { "id": "list-tickets", "method": "GET", "path": "tickets", "requiresPermission": "read" },
+    { "id": "create-ticket", "method": "POST", "path": "tickets", "requiresPermission": "write" },
+    { "id": "get-ticket", "method": "GET", "path": "tickets/:id", "requiresPermission": "read" },
+    { "id": "update-ticket", "method": "PATCH", "path": "tickets/:id", "requiresPermission": "write" },
+    { "id": "delete-ticket", "method": "DELETE", "path": "tickets/:id", "requiresPermission": "write" },
+    { "id": "add-note", "method": "POST", "path": "tickets/:id/notes", "requiresPermission": "write" },
+    { "id": "delete-note", "method": "DELETE", "path": "tickets/:id/notes/:noteId", "requiresPermission": "write" },
+    { "id": "add-time", "method": "POST", "path": "tickets/:id/time", "requiresPermission": "write" },
+    { "id": "delete-time", "method": "DELETE", "path": "tickets/:id/time/:entryId", "requiresPermission": "write" },
+    { "id": "ticket-stats", "method": "GET", "path": "stats", "requiresPermission": "read" },
+    { "id": "import-legacy", "method": "POST", "path": "import-legacy", "requiresPermission": "manage_settings" }
+  ],
+  "extensions": {
+    "nav": [
+      { "id": "tickets-nav", "label": "Tickets", "href": "/p/plugin.tickets", "requiresPermission": "read" }
+    ],
+    "dashboardWidgets": [
+      {
+        "id": "tickets-summary",
+        "label": "Tickets",
+        "description": "Open ticket counts and recent activity.",
+        "placement": "main",
+        "span": 2,
+        "requiresPermission": "read"
+      }
+    ]
+  }
+}
