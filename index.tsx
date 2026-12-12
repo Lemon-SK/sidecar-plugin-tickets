@@ -14,7 +14,7 @@
  * host's permission gate (`requiresPermission` in the manifest). The server owns authorisation; the UI renders a read-only
  * variant when the host-established actor is a viewer, and only administrators see the legacy import action.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 /* -------------------------------------------------------------------------- */
@@ -109,8 +109,8 @@ const STATUS_BADGES: Record<TicketStatus, string> = {
 const PRIORITY_BADGES: Record<TicketPriority, string> = {
     low: 'bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300',
     normal: 'bg-blue-100 text-blue-800 dark:bg-blue-950/50 dark:text-blue-300',
-    high: 'bg-orange-100 text-orange-800 dark:bg-orange-950/50 dark:text-orange-300',
-    urgent: 'bg-red-100 text-red-800 dark:bg-red-950/50 dark:text-red-300',
+    high: 'bg-amber-100 text-amber-800 dark:bg-orange-950/50 dark:text-orange-300',
+    urgent: 'bg-red-500/10 text-red-800 dark:bg-red-950/50 dark:text-red-300',
 };
 
 const FILTERS: readonly { id: StatusFilter; label: string }[] = [
@@ -125,13 +125,15 @@ const FILTERS: readonly { id: StatusFilter; label: string }[] = [
 const CARD = 'app-panel';
 const SUB_CARD = 'app-panel-muted';
 const INPUT = 'app-control w-full px-3 py-2 text-sm';
-const SELECT = 'app-control h-10 px-3 text-sm';
+const SELECT = 'app-control h-10 w-full min-w-0 px-3 text-sm';
 const LABEL = 'text-xs font-medium text-zinc-700 dark:text-zinc-300';
-const PRIMARY_BUTTON = 'app-primary-button app-touch-target text-xs';
-const SECONDARY_BUTTON = 'app-secondary-button app-touch-target text-xs';
-const DANGER_BUTTON = 'app-danger-button app-touch-target text-xs';
+const PRIMARY_BUTTON = 'app-primary-button app-touch-target';
+const SECONDARY_BUTTON = 'app-secondary-button app-touch-target';
+const DANGER_BUTTON = 'app-danger-button app-touch-target';
 
 const ERROR_COPY: Record<string, string> = {
+    missing_title: 'A title is required.',
+    invalid_minutes: 'Enter a positive number of minutes.',
     invalid_request: 'That request was not valid. Check the fields and try again.',
     not_found: 'That record no longer exists.',
     forbidden: 'You do not have permission to do that.',
@@ -324,6 +326,45 @@ const parseTagsInput = (value: string): string[] => {
 /* Small presentational pieces                                                */
 /* -------------------------------------------------------------------------- */
 
+// Native modality keeps focus inside the editor and makes the page inert.
+const EditorDialog = ({ labelledBy, busy, dismiss, children }: {
+    labelledBy: string;
+    busy: boolean;
+    dismiss: () => void;
+    children: ReactNode;
+}) => {
+    const ref = useRef<HTMLDialogElement>(null);
+    useEffect(() => {
+        const dialog = ref.current!;
+        const opener = document.activeElement;
+        dialog.showModal();
+        dialog.querySelector<HTMLElement>('input, button[data-cancel]')?.focus();
+        return () => {
+            dialog.close();
+            if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+        };
+    }, []);
+
+    return (
+        <dialog
+            ref={ref}
+            aria-labelledby={labelledBy}
+            aria-busy={busy}
+            className="fixed inset-0 w-full bg-black/70 p-4 backdrop-blur-sm"
+            style={{ height: '100dvh', maxHeight: 'none', maxWidth: 'none', color: 'inherit', overscrollBehavior: 'contain' }}
+            onCancel={event => { event.preventDefault(); if (!busy) dismiss(); }}
+            onClick={event => { if (!busy && event.target === event.currentTarget) dismiss(); }}
+        >
+            <div className="flex h-full items-center justify-center" style={{ pointerEvents: 'none' }}>
+                <div className="app-panel w-full max-w-lg overflow-y-auto p-5"
+                    style={{ maxHeight: '100%', pointerEvents: 'auto', overscrollBehavior: 'contain', overflowWrap: 'anywhere' }}>
+                    <fieldset className="min-w-0" disabled={busy}>{children}</fieldset>
+                </div>
+            </div>
+        </dialog>
+    );
+};
+
 const Badge = ({ children, className }: { children: ReactNode; className: string }) => (
     <span className={`inline-flex min-w-[5.5rem] justify-center whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium ${className}`}>
         {children}
@@ -339,7 +380,7 @@ const PriorityBadge = ({ priority }: { priority: TicketPriority }) => (
 );
 
 const Field = ({ label, htmlFor, children }: { label: string; htmlFor?: string; children: ReactNode }) => (
-    <div className="flex flex-col gap-1">
+    <div className="flex min-w-0 flex-col gap-1">
         <label className={LABEL} htmlFor={htmlFor}>{label}</label>
         {children}
     </div>
@@ -399,7 +440,6 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
         return param && param.trim().length > 0 ? param.trim() : null;
     });
     const [detail, setDetail] = useState<TicketDetail | null>(null);
-    const [detailLoading, setDetailLoading] = useState(false);
     const [detailError, setDetailError] = useState<string | null>(null);
 
     const [form, setForm] = useState<TicketForm | null>(null);
@@ -474,19 +514,19 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
         }
         let disposed = false;
         const controller = new AbortController();
-        setDetailLoading(true);
+        setDetail(current => current?.item.id === selectedId ? current : null);
         setDetailError(null);
 
         void requestJson(`${base}/tickets/${encodeURIComponent(selectedId)}`, { signal: controller.signal }).then(result => {
             if (disposed) return;
             if (!result.ok) {
                 setDetailError(result.error);
-                setDetailLoading(false);
                 if (result.error === 'not_found') setDetail(null);
                 return;
             }
-            setDetail(parseDetail(result.body));
-            setDetailLoading(false);
+            const next = parseDetail(result.body);
+            if (!next || next.item.id !== selectedId) setDetailError('unavailable');
+            setDetail(next);
         });
 
         return () => { disposed = true; controller.abort(); };
@@ -494,7 +534,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
 
     // Re-seed the edit form when the open ticket changes (or the server confirms a save).
     useEffect(() => {
-        if (!detail) return;
+        if (!detail) { setForm(null); return; }
         setForm({
             title: detail.item.title,
             type: detail.item.type,
@@ -508,6 +548,16 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
         setNoteText('');
         setTimeNote('');
     }, [detail?.item.id, detail?.item.updated_at]);
+
+    const queueRef = useRef<HTMLElement>(null);
+    const detailRef = useRef<HTMLElement>(null);
+    const previousSelection = useRef(selectedId);
+    useEffect(() => {
+        if (previousSelection.current === selectedId) return;
+        previousSelection.current = selectedId;
+        if (queueRef.current?.offsetWidth && detailRef.current?.offsetWidth) return;
+        (selectedId ? detailRef : queueRef).current?.focus();
+    }, [selectedId]);
 
     const selectTicket = (id: string) => {
         setActionError(null);
@@ -615,7 +665,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
     const logCustomTime = () => {
         const minutes = Number.parseFloat(timeMinutes);
         if (!Number.isFinite(minutes) || minutes <= 0) {
-            setActionError('Enter a positive number of minutes.');
+            setActionError('invalid_minutes');
             return;
         }
         void logTime(minutes * 60);
@@ -655,7 +705,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
 
     const createTicket = async () => {
         if (createForm.title.trim().length === 0) {
-            setCreateError('A title is required.');
+            setCreateError('missing_title');
             return;
         }
         setCreating(true);
@@ -730,19 +780,19 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
     return (
         <div className="space-y-6" data-plugin-page="tickets-home">
             <style>{`
-[data-tickets-split]{display:grid;gap:1rem;align-items:start;grid-template-columns:minmax(0,1fr);}
+[data-tickets-split]{overflow-wrap:anywhere;display:grid;gap:1rem;align-items:start;grid-template-columns:minmax(0,1fr);}
 @media (min-width:1024px){[data-tickets-split]{grid-template-columns:minmax(0,22rem) minmax(0,1fr);}}
-[data-tickets-scroll]{max-height:calc(100vh - 16rem);overflow-y:auto;}
+[data-tickets-scroll]{max-height:max(16rem,calc(100dvh - 16rem));overflow-y:auto;padding:4px;}
 `}</style>
 
             <section className={`${CARD} p-4 sm:p-5`}>
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <p className="text-sm text-zinc-500">
+                    <p className="text-sm text-zinc-400">
                         <span className="font-semibold text-zinc-800 dark:text-zinc-200">{visibleCount}</span>{' '}
                         {visibleCount === 1 ? 'ticket' : 'tickets'}
                         {!canWrite ? ' · read-only access' : ''}
                     </p>
-                    <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2 sm:justify-end">
                         {canWrite ? (
                             <button
                                 type="button"
@@ -773,7 +823,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                     </p>
                 ) : null}
                 {importResult ? (
-                    <p className="mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-xs leading-5 text-emerald-700 dark:text-emerald-300">
+                    <p role="status" className="mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-xs leading-5 text-emerald-700 dark:text-emerald-300">
                         Imported {importResult.tickets} ticket{importResult.tickets === 1 ? '' : 's'}, {importResult.notes} note
                         {importResult.notes === 1 ? '' : 's'} and {importResult.time} time entr{importResult.time === 1 ? 'y' : 'ies'}.
                         {importResult.truncated ? ' The legacy export was truncated; run the import again after cleaning up.' : ''}
@@ -824,7 +874,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                 type="button"
                                 onClick={() => setStatusFilter(filter.id)}
                                 aria-pressed={active}
-                                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                                className={`app-touch-target inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
                                     active
                                         ? 'border-blue-500/30 bg-blue-500/10 text-blue-600 dark:text-blue-400'
                                         : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
@@ -839,25 +889,26 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
             </section>
 
             <div data-tickets-split>
-                <section className={`${CARD} p-3 ${selectedId ? 'hidden lg:flex' : 'flex'} min-w-0 flex-col gap-2`}>
+                <section ref={queueRef} tabIndex={-1} aria-label="Ticket queue" className={`${CARD} p-3 ${selectedId ? 'hidden lg:flex' : 'flex'} min-w-0 flex-col gap-2`}>
                     <div className="flex items-center justify-between px-1">
-                        <p className="app-section-label">Queue</p>
-                        <span className="text-[11px] text-zinc-500" data-tickets-count>
+                        <p className="text-xs font-semibold uppercase tracking-wide text-zinc-400">Queue</p>
+                        <span className="text-[11px] text-zinc-400" data-tickets-count>
                             {listLoading ? 'Loading…' : `${visibleCount} ticket${visibleCount === 1 ? '' : 's'}`}
                         </span>
                     </div>
 
                     {listError ? (
-                        <p role="alert" className="app-panel-muted px-2.5 py-3 text-xs leading-5 text-red-600 dark:text-red-400">
-                            {errorCopy(listError)}
+                        <p role="alert" className="app-panel-muted flex flex-wrap items-center justify-between gap-2 px-2.5 py-3 text-xs leading-5 text-red-600 dark:text-red-400">
+                        {errorCopy(listError)}
+                        <button type="button" className={SECONDARY_BUTTON} onClick={refresh}>Retry</button>
                         </p>
                     ) : listLoading ? (
-                        <p className="p-6 text-center text-xs leading-5 text-zinc-500">Loading tickets…</p>
+                        <p role="status" className="app-empty-state">Loading tickets…</p>
                     ) : tickets.length === 0 ? (
-                        <div className="app-empty-state">
+                        <div className="app-empty-state flex-col gap-1 p-4">
                             <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">No tickets here</p>
-                            <p className="mt-1 text-xs leading-5 text-zinc-500">
-                                {search.length > 0 ? 'Nothing matches this search.' : 'Create the first ticket for this filter.'}
+                            <p className="mt-1 text-xs leading-5 text-zinc-400">
+                                {search.length > 0 ? 'Nothing matches this search.' : 'No tickets match these filters.'}
                             </p>
                         </div>
                     ) : (
@@ -868,6 +919,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                     <li key={ticket.id} className="min-w-0">
                                         <button
                                             type="button"
+                                            aria-pressed={active}
                                             onClick={() => selectTicket(ticket.id)}
                                             className={`flex w-full flex-col gap-1 rounded-lg border px-2.5 py-2 text-left transition ${
                                                 active
@@ -876,7 +928,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                             }`}
                                         >
                                             <span className="flex items-center justify-between gap-2">
-                                                <span className="font-mono text-[11px] text-zinc-500">{ticket.ticket_number}</span>
+                                                <span className="font-mono text-[11px] text-zinc-400">{ticket.ticket_number}</span>
                                                 <span className="text-[10px] text-zinc-400">{formatWhen(ticket.updated_at)}</span>
                                             </span>
                                             <span className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">{ticket.title}</span>
@@ -888,7 +940,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                                 ) : null}
                                             </span>
                                             {ticket.requester_name.length > 0 ? (
-                                                <span className="truncate text-[11px] text-zinc-500">{ticket.requester_name}</span>
+                                                <span className="truncate text-[11px] text-zinc-400">{ticket.requester_name}</span>
                                             ) : null}
                                         </button>
                                     </li>
@@ -898,23 +950,23 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                     )}
                 </section>
 
-                <section className={`${selectedId ? 'flex' : 'hidden lg:flex'} min-w-0 flex-col gap-4`}>
+                <section ref={detailRef} tabIndex={-1} aria-label="Ticket details" className={`${selectedId ? 'flex' : 'hidden lg:flex'} min-w-0 flex-col gap-4`}>
                     {!selectedId ? (
                         <div className="app-empty-state flex flex-col items-center justify-center gap-2">
                             <span className="text-zinc-400"><TicketIcon /></span>
                             <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Select a ticket</p>
-                            <p className="max-w-sm text-xs leading-5 text-zinc-500">
-                                Pick a ticket from the queue to read its notes, log time and update its status.
+                            <p className="max-w-sm text-xs leading-5 text-zinc-400">
+                                Pick a ticket from the queue to see its details, notes and time entries.
                             </p>
                         </div>
-                    ) : detailLoading && !detail ? (
+                    ) : !detailError && (detail?.item.id !== selectedId || !form) ? (
                         <div className={`${CARD} p-4`}>
-                            <p className="text-xs leading-5 text-zinc-500">Loading ticket…</p>
+                            <p role="status" className="text-sm text-zinc-400">Loading ticket…</p>
                         </div>
-                    ) : detailError && !detail ? (
+                    ) : detailError ? (
                         <div className={`${CARD} flex flex-col gap-2 p-4`}>
                             <p role="alert" className="text-xs leading-5 text-red-600 dark:text-red-400">{errorCopy(detailError)}</p>
-                            <div className="flex gap-2">
+                            <div className="flex flex-wrap gap-2">
                                 <button type="button" className={SECONDARY_BUTTON} onClick={refresh}>Retry</button>
                                 <button type="button" className={SECONDARY_BUTTON} onClick={() => setSelectedId(null)}>Back to queue</button>
                             </div>
@@ -922,19 +974,19 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                     ) : detail && form ? (
                         <div className="flex flex-col gap-4">
                             <div className={`${CARD} p-4 sm:p-5`}>
-                                <div className="flex items-start justify-between gap-3">
+                                <div className="flex flex-wrap items-start justify-between gap-3">
                                     <div className="flex min-w-0 items-start gap-2">
                                         <button
                                             type="button"
-                                            className="mt-0.5 rounded-md p-1 text-zinc-500 transition hover:bg-zinc-100 dark:hover:bg-zinc-800 lg:hidden"
+                                            className="app-touch-target shrink-0 rounded-lg px-3 text-zinc-300 hover:bg-zinc-800 lg:hidden"
                                             onClick={() => setSelectedId(null)}
                                             aria-label="Back to queue"
                                         >
                                             <BackIcon />
                                         </button>
                                         <div className="min-w-0">
-                                            <p className="font-mono text-[11px] text-zinc-500">{detail.item.ticket_number}</p>
-                                            <h2 className="truncate text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 sm:text-2xl">{detail.item.title}</h2>
+                                            <p className="font-mono text-[11px] text-zinc-400">{detail.item.ticket_number}</p>
+                                            <h2 className="break-words text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">{detail.item.title}</h2>
                                             <div className="mt-1 flex flex-wrap items-center gap-1.5">
                                                 <StatusBadge status={detail.item.status} />
                                                 <PriorityBadge priority={detail.item.priority} />
@@ -948,7 +1000,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                         <button
                                             type="button"
                                             data-requires-write
-                                            className="app-danger-button app-touch-target inline-flex shrink-0 items-center gap-1 text-xs"
+                                            className="app-danger-button app-touch-target shrink-0"
                                             onClick={() => setConfirmDelete(true)}
                                         >
                                             <TrashIcon /> Delete
@@ -956,7 +1008,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                     ) : null}
                                 </div>
 
-                                <p className="mt-2 text-[11px] leading-5 text-zinc-500">
+                                <p className="mt-2 text-[11px] leading-5 text-zinc-400">
                                     Created {formatMoment(detail.item.created_at)} · Updated {formatWhen(detail.item.updated_at)}
                                     {detail.item.closed_at ? ` · Closed ${formatMoment(detail.item.closed_at)}` : ''}
                                 </p>
@@ -981,7 +1033,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                     </p>
                                 ) : null}
                                 {notice ? (
-                                    <p className="mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-xs leading-5 text-emerald-700 dark:text-emerald-300">
+                                    <p role="status" className="mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-xs leading-5 text-emerald-700 dark:text-emerald-300">
                                         {notice}
                                     </p>
                                 ) : null}
@@ -1088,13 +1140,13 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                     <h3 className="flex items-center gap-1.5 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                                         <NoteIcon /> Notes
                                     </h3>
-                                    <span className="text-[11px] text-zinc-500">
+                                    <span className="text-[11px] text-zinc-400">
                                         {detail.notes.length === 1 ? '1 note' : `${detail.notes.length} notes`}
                                     </span>
                                 </div>
 
                                 {canWrite ? (
-                                    <div className="mt-3 flex flex-col gap-2">
+                                    <div data-requires-write className="mt-3 flex flex-col gap-2">
                                         <label className="sr-only" htmlFor="ticket-note">New note</label>
                                         <textarea
                                             id="ticket-note"
@@ -1146,7 +1198,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                                     {canWrite ? (
                                                         <button
                                                             type="button"
-                                                            className="rounded-md p-1 text-zinc-400 transition hover:bg-red-500/10 hover:text-red-600"
+                                                            className="app-danger-button app-touch-target shrink-0"
                                                             data-requires-write
                                                             onClick={() => void removeNote(note.id)}
                                                             disabled={saving}
@@ -1176,20 +1228,20 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                         </span>
                                     ) : null}
                                 </div>
-                                <div className="app-panel-muted mt-3 flex items-center justify-between gap-3 p-4">
+                                <div className="app-panel-muted mt-3 flex flex-wrap items-center justify-between gap-3 p-4">
                                     <div>
-                                        <p className="app-section-label">Total logged</p>
+                                        <p className="text-xs font-semibold uppercase tracking-wide text-zinc-400">Total logged</p>
                                         <p className="font-mono text-2xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100" data-tickets-total-time>
                                             {formatDuration(totalLoggedSeconds)}
                                         </p>
                                     </div>
-                                    <span className="text-[11px] text-zinc-500">
+                                    <span className="text-[11px] text-zinc-400">
                                         {detail.timeEntries.length === 1 ? '1 entry' : `${detail.timeEntries.length} entries`}
                                     </span>
                                 </div>
 
                                 {canWrite ? (
-                                    <div className="mt-3 flex flex-col gap-2">
+                                    <div data-requires-write className="mt-3 flex flex-col gap-2">
                                         <div className="flex flex-wrap items-center gap-1.5">
                                             {[15, 30, 60].map(minutes => (
                                                 <button
@@ -1206,6 +1258,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                             <label className="sr-only" htmlFor="ticket-minutes">Custom minutes</label>
                                             <input
                                                 id="ticket-minutes"
+                                                placeholder="Min"
                                                 type="number"
                                                 min="1"
                                                 max="10080"
@@ -1242,13 +1295,13 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                                         <span className="ml-2 text-[10px] font-normal text-zinc-400">{formatMoment(entry.start_at)}</span>
                                                     </p>
                                                     {entry.note.length > 0 ? (
-                                                        <p className="mt-0.5 truncate text-[11px] leading-4 text-zinc-500">{entry.note}</p>
+                                                        <p className="mt-0.5 whitespace-pre-wrap text-xs leading-4 text-zinc-400">{entry.note}</p>
                                                     ) : null}
                                                 </div>
                                                 {canWrite ? (
                                                     <button
                                                         type="button"
-                                                        className="rounded-md p-1 text-zinc-400 transition hover:bg-red-500/10 hover:text-red-600"
+                                                        className="app-danger-button app-touch-target shrink-0"
                                                         data-requires-write
                                                         onClick={() => void removeTime(entry.id)}
                                                         disabled={saving}
@@ -1268,16 +1321,10 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
             </div>
 
             {createOpen ? (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="tickets-create-title">
-                    <button
-                        type="button"
-                        aria-label="Close new ticket dialog"
-                        className="absolute inset-0 bg-black/70 backdrop-blur-sm"
-                        onClick={() => setCreateOpen(false)}
-                    />
-                    <div className="app-panel relative my-auto w-full max-w-lg p-5 shadow-2xl">
+                <EditorDialog labelledBy="tickets-create-title" busy={creating} dismiss={() => setCreateOpen(false)}>
+                    <form onSubmit={event => { event.preventDefault(); if (!creating) void createTicket(); }}>
                         <h2 id="tickets-create-title" className="text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">New ticket</h2>
-                        <p className="mt-1 text-sm text-zinc-500">Add a ticket to the shared helpdesk queue.</p>
+                        <p className="mt-1 text-sm text-zinc-400">Add a ticket to the shared helpdesk queue.</p>
 
                         {createError ? (
                             <p role="alert" className="mt-3 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-2 text-xs leading-5 text-red-700 dark:text-red-300">
@@ -1290,10 +1337,11 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                 <Field label="Title" htmlFor="create-title">
                                     <input
                                         id="create-title"
+                                        required
                                         className={INPUT}
                                         value={createForm.title}
                                         maxLength={200}
-                                        autoFocus
+
                                         placeholder="Short summary of the issue"
                                         onChange={event => setCreateForm(current => ({ ...current, title: event.target.value }))}
                                     />
@@ -1368,16 +1416,16 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                             </Field>
                         </div>
 
-                        <div className="mt-4 flex justify-end gap-2">
+                        <div className="mt-4 flex flex-wrap justify-end gap-2">
                             <button type="button" className={SECONDARY_BUTTON} onClick={() => setCreateOpen(false)} disabled={creating}>
                                 Cancel
                             </button>
-                            <button type="button" className={PRIMARY_BUTTON} data-requires-write onClick={() => void createTicket()} disabled={creating}>
+                            <button type="submit" className={PRIMARY_BUTTON} data-requires-write disabled={creating}>
                                 {creating ? 'Creating…' : 'Create ticket'}
                             </button>
                         </div>
-                    </div>
-                </div>
+                    </form>
+                </EditorDialog>
             ) : null}
         </div>
     );
@@ -1425,30 +1473,30 @@ export const TicketsSummaryWidget = ({ accountDisplayName }: WidgetProps) => {
         { label: 'New', value: stats.counts.new, accent: 'text-blue-600 dark:text-blue-400' },
         { label: 'In Progress', value: stats.counts.in_progress, accent: 'text-emerald-600 dark:text-emerald-300' },
         { label: 'Waiting', value: stats.counts.waiting, accent: 'text-amber-600 dark:text-amber-300' },
-        { label: 'Done', value: stats.counts.done, accent: 'text-zinc-500' },
+        { label: 'Done', value: stats.counts.done, accent: 'text-zinc-400' },
     ] : [];
 
     return (
-        <section className="app-panel flex h-full flex-col gap-2 p-4" data-plugin-extension="tickets-summary">
+        <section className="app-panel flex h-full min-w-0 flex-col gap-3 p-4" style={{ overflowWrap: 'anywhere' }} data-plugin-extension="tickets-summary">
             <header className="flex flex-col gap-0.5">
-                <p className="app-eyebrow">Tickets</p>
+                <p className="text-xs font-semibold uppercase tracking-wide text-zinc-400">Tickets</p>
                 <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">Helpdesk queue</h3>
             </header>
 
             {failed ? (
-                <p className="app-subtitle">The ticket queue is unavailable right now.</p>
+                <p role="alert" className="text-sm text-zinc-400">The ticket queue is unavailable right now.</p>
             ) : !stats ? (
-                <p className="app-subtitle" data-tickets-summary-loading>Loading…</p>
+                <p role="status" className="text-sm text-zinc-400" data-tickets-summary-loading>Loading…</p>
             ) : (
                 <>
-                    <p className="app-subtitle" data-tickets-summary-open={stats.counts.open}>
+                    <p className="text-sm text-zinc-400" data-tickets-summary-open={stats.counts.open}>
                         {stats.counts.open === 1 ? '1 open ticket' : `${stats.counts.open} open tickets`} for {who}.
                     </p>
-                    <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(4.5rem, 1fr))' }}>
+                    <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 6rem), 1fr))' }}>
                         {tiles.map(tile => (
                             <div key={tile.label} className="rounded-lg border border-zinc-200 px-2 py-1.5 dark:border-zinc-800">
                                 <p className={`text-lg font-semibold leading-6 ${tile.accent}`}>{tile.value}</p>
-                                <p className="text-[10px] uppercase tracking-wide text-zinc-400">{tile.label}</p>
+                                <p className="text-[11px] uppercase tracking-wide text-zinc-400">{tile.label}</p>
                             </div>
                         ))}
                     </div>
@@ -1468,12 +1516,12 @@ export const TicketsSummaryWidget = ({ accountDisplayName }: WidgetProps) => {
                             ))}
                         </ul>
                     ) : (
-                        <p className="text-xs leading-5 text-zinc-500">No tickets yet.</p>
+                        <p className="text-xs leading-5 text-zinc-400">No tickets yet.</p>
                     )}
                 </>
             )}
 
-            <a href="/p/plugin.tickets" className="mt-2 text-xs font-medium text-blue-600 underline-offset-2 hover:underline dark:text-blue-400">
+            <a href="/p/plugin.tickets" className="mt-auto text-xs font-medium text-blue-600 underline-offset-2 hover:underline dark:text-blue-400">
                 Open Tickets
             </a>
         </section>
