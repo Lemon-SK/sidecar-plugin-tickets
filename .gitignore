@@ -1,5 +1,8 @@
 # Build output (written by the host installer, never edited by hand)
-dist/
+# Static assets under dist/assets/ are authored by hand and committed.
+dist/*
+!dist/assets/
+!dist/assets/*.svg
 .server-cache/
 .sidecar-runtime.json
 

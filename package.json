@@ -1,6 +1,6 @@
 {
   "name": "sidecar-plugin-tickets",
-  "version": "1.0.0",
+  "version": "1.0.3",
   "private": true,
   "type": "module",
   "description": "Shared IT helpdesk ticket queue, notes thread, time tracking, dashboard summary widget, and one-click legacy ticket import.",
@@ -17,6 +17,7 @@
     "index.tsx",
     "server.ts",
     "migrations",
+    "dist/assets",
     "README.md"
   ],
   "peerDependencies": {

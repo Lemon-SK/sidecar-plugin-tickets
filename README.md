@@ -7,25 +7,27 @@ host, and uninstalled the same way — no rebuild, no restart, no registry entry
 
 | File | Purpose |
 | --- | --- |
-| `sidecar.plugin.json` | Manifest: id `plugin.tickets`, version `1.0.0`, `sidecarCompat: ^1.1.0`, permissions (`read`, `write`), storage (`schema`, no `kv`), the `tickets-home` page, eleven `apiRoutes`, and the declarative `nav` + `dashboardWidgets` extensions plus the `tickets-context` AI provider declaration. |
-| `migrations/0001_init.sql` | The plugin's schema: `tickets`, `ticket_notes`, `ticket_time_entries` and their indexes. Unqualified SQL only — the host applies it inside `plg_tickets_<hash>`. |
+| `sidecar.plugin.json` | Manifest: id `plugin.tickets`, version `1.0.3`, `sidecarCompat: ^1.1.0`, permissions (`read`, `write`), storage (`schema`, no `kv`), the `tickets-home` page, eleven `apiRoutes`, and the declarative `nav` + `dashboardWidgets` extensions plus the `tickets-context` AI provider declaration. |
+| `migrations/0001_init.sql` | The plugin's base schema: `tickets`, `ticket_notes`, `ticket_time_entries` and their indexes. Unqualified SQL only — the host applies it inside `plg_tickets_<hash>`. |
+| `migrations/0002_ingestion_dedup.sql` | Adds `source` / `external_ticket_id` (and unique index) on `tickets` plus `source` / `external_event_id` (and unique index) on `ticket_notes` for idempotent bearer-token ingestion. |
 | `server.ts` | The SERVER half, bundled to `dist/server.mjs`: all eleven route handlers (`ctx.db`, `ctx.actor`, `ctx.host.legacy.readTickets`) and the `tickets-context` AI context provider. Imports only `zod`. |
-| `index.tsx` | The CLIENT half, bundled to `dist/client.mjs`: `TicketsPage` (queue filters, search, split detail view, notes thread, time tracking, create/delete, admin legacy import) and `TicketsSummaryWidget`. Imports only `react`; icons are inline SVG. |
+| `index.tsx` | The CLIENT half, bundled to `dist/client.mjs`: `TicketsPage` (queue filters, search, `?ticket=<id>` deep-linking, split detail view, notes thread, time tracking, create/delete, admin paginated legacy import) and `TicketsSummaryWidget`. Imports only `react`; icons are inline SVG. |
 
 ## Install
 
 1. Sign in as an administrator and open **Settings → Modules**.
-2. **Install Plugin → Local folder**, and point it at this folder. The manifest `id` identifies the plugin; the installed
-   directory is named `plugin.tickets`.
+2. Install **Tickets** with one click from **Available to Install** (built-in catalog), or choose **Install Plugin → Local folder / Git repo** and point it at this repository.
 3. The install compiles both halves, validates `migrations/*.sql`, and seeds the plugin **disabled**.
 4. Enable it in the lifecycle card. The tables are created the first time the plugin's database is opened.
-5. Open **Tickets** in the navigation, or go to `/p/plugin.tickets`.
+5. Open **Tickets** in the navigation, or go to `/p/plugin.tickets` (supports `?ticket=<id>` deep links).
 
 ## Table contract
 
-The host's ticket bridge (AI tools, n8n sync, plugin host API) reads `tickets` in the plugin's schema and expects these
-exact column names: `id`, `ticket_number`, `title`, `type`, `status`, `priority`, `requester_name`, `contact_id`,
-`created_at`, `updated_at`, `closed_at`. `requester_email` and `tags` are additional columns used by this plugin's UI.
+The host's ticket bridge (AI tools, n8n sync, bearer ingestion bridge, plugin host API) reads/writes `tickets` and
+`ticket_notes` in the plugin's schema and expects these exact column names: `id`, `ticket_number`, `title`, `type`,
+`status`, `priority`, `requester_name`, `contact_id`, `created_at`, `updated_at`, `closed_at`, plus `source` and
+`external_ticket_id` (unique index) on `tickets`, and `source` / `external_event_id` (unique index) on `ticket_notes`
+from `migrations/0002_ingestion_dedup.sql`. `requester_email` and `tags` are additional columns used by this plugin's UI.
 Notes live in `ticket_notes` and logged time in `ticket_time_entries`; both cascade on ticket delete.
 
 ## API
@@ -50,18 +52,18 @@ Errors are fixed codes (`invalid_request`, `not_found`, `forbidden`, `unavailabl
 
 ## Import legacy tickets
 
-`POST /api/p/plugin.tickets/import-legacy` calls the host's read-only export `ctx.host.legacy.readTickets()` (which itself
-requires an administrator and an enabled legacy tickets module), maps up to 2 000 tickets, 20 000 notes and 20 000 time
-entries, and inserts them idempotently:
+`POST /api/p/plugin.tickets/import-legacy` accepts an optional `{ afterTicketId }` keyset cursor and calls the host's
+read-only export `ctx.host.legacy.readTickets(cursor ? { afterTicketId: cursor } : undefined)` (administrators only).
+Each request consumes up to 40 pages (500 tickets per page) and inserts rows idempotently:
 
 - tickets use `ON CONFLICT (id) DO NOTHING`, with a row-by-row `ON CONFLICT DO NOTHING` fallback if a `ticket_number`
   collides with a ticket created in the meantime;
 - notes and time entries are filtered to tickets that actually exist in this plugin, then inserted with
   `ON CONFLICT (id) DO NOTHING`.
 
-The response is `{ importedTickets, importedNotes, importedTimeEntries, truncated }`, so running the import twice is safe.
-Legacy ids and timestamps are preserved. The page exposes the same operation as **Import legacy tickets** to
-administrators only.
+The response is `{ importedTickets, importedNotes, importedTimeEntries, truncated, nextAfterTicketId }`, so running the
+import twice is safe. Legacy ids and timestamps are preserved. The page exposes the same operation as **Import legacy
+tickets** to administrators only and loops over `nextAfterTicketId` until `truncated === false`.
 
 ## AI context
 
