@@ -101,16 +101,16 @@ const PRIORITY_LABELS: Record<TicketPriority, string> = { low: 'Low', normal: 'N
 const TYPE_LABELS: Record<TicketType, string> = { standard: 'Standard', internal: 'Internal' };
 
 const STATUS_BADGES: Record<TicketStatus, string> = {
-    new: 'border-blue-500/30 bg-blue-500/10 text-blue-600 dark:text-blue-400',
-    in_progress: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300',
-    waiting: 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-300',
-    done: 'border-zinc-300 bg-zinc-100 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300',
+    new: 'bg-blue-100 text-blue-800 dark:bg-blue-950/50 dark:text-blue-300',
+    in_progress: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300',
+    waiting: 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300',
+    done: 'bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300',
 };
 const PRIORITY_BADGES: Record<TicketPriority, string> = {
-    low: 'border-zinc-300 bg-zinc-100 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300',
-    normal: 'border-blue-500/30 bg-blue-500/10 text-blue-600 dark:text-blue-400',
-    high: 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-300',
-    urgent: 'border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400',
+    low: 'bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300',
+    normal: 'bg-blue-100 text-blue-800 dark:bg-blue-950/50 dark:text-blue-300',
+    high: 'bg-orange-100 text-orange-800 dark:bg-orange-950/50 dark:text-orange-300',
+    urgent: 'bg-red-100 text-red-800 dark:bg-red-950/50 dark:text-red-300',
 };
 
 const FILTERS: readonly { id: StatusFilter; label: string }[] = [
@@ -122,13 +122,14 @@ const FILTERS: readonly { id: StatusFilter; label: string }[] = [
     { id: 'done', label: 'Done' },
 ];
 
-const CARD = 'rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-[#111114]';
-const SUB_CARD = 'rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900';
+const CARD = 'app-panel';
+const SUB_CARD = 'app-panel-muted';
 const INPUT = 'app-control w-full px-3 py-2 text-sm';
+const SELECT = 'app-control h-10 px-3 text-sm';
 const LABEL = 'text-xs font-medium text-zinc-700 dark:text-zinc-300';
-const PRIMARY_BUTTON = 'app-primary-button text-xs';
-const SECONDARY_BUTTON = 'app-secondary-button text-xs';
-const DANGER_BUTTON = 'app-danger-button text-xs';
+const PRIMARY_BUTTON = 'app-primary-button app-touch-target text-xs';
+const SECONDARY_BUTTON = 'app-secondary-button app-touch-target text-xs';
+const DANGER_BUTTON = 'app-danger-button app-touch-target text-xs';
 
 const ERROR_COPY: Record<string, string> = {
     invalid_request: 'That request was not valid. Check the fields and try again.',
@@ -324,7 +325,7 @@ const parseTagsInput = (value: string): string[] => {
 /* -------------------------------------------------------------------------- */
 
 const Badge = ({ children, className }: { children: ReactNode; className: string }) => (
-    <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4 ${className}`}>
+    <span className={`inline-flex min-w-[5.5rem] justify-center whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium ${className}`}>
         {children}
     </span>
 );
@@ -344,9 +345,11 @@ const Field = ({ label, htmlFor, children }: { label: string; htmlFor?: string; 
     </div>
 );
 
-const Icon = ({ path, className = 'h-4 w-4' }: { path: string; className?: string }) => (
+const Icon = ({ path, size = 16, className = 'h-4 w-4' }: { path: string; size?: number; className?: string }) => (
     <svg
         aria-hidden="true"
+        width={size}
+        height={size}
         viewBox="0 0 24 24"
         fill="none"
         stroke="currentColor"
@@ -359,12 +362,10 @@ const Icon = ({ path, className = 'h-4 w-4' }: { path: string; className?: strin
     </svg>
 );
 
-const PlusIcon = () => <Icon path="M12 5v14M5 12h14" className="h-3.5 w-3.5" />;
 const SearchIcon = () => <Icon path="M21 21l-4.3-4.3M11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z" className="h-4 w-4" />;
 const BackIcon = () => <Icon path="M15 18l-6-6 6-6" className="h-4 w-4" />;
-const TrashIcon = () => <Icon path="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" className="h-3.5 w-3.5" />;
+const TrashIcon = () => <Icon path="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" size={14} className="h-3.5 w-3.5" />;
 const ClockIcon = () => <Icon path="M12 8v4l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" className="h-4 w-4" />;
-const DownloadIcon = () => <Icon path="M12 3v12M7 10l5 5 5-5M4 21h16" className="h-3.5 w-3.5" />;
 const NoteIcon = () => <Icon path="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z" className="h-4 w-4" />;
 const TicketIcon = () => (
     <Icon path="M3 9V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a3 3 0 0 0 0 6v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a3 3 0 0 0 0-6ZM13 5v2M13 11v2M13 17v2" className="h-4 w-4" />
@@ -514,6 +515,8 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
         setConfirmDelete(false);
         setSelectedId(id);
     };
+
+    const activeEntry = detail?.timeEntries.some(entry => entry.end_at === null && entry.start_at.length > 0) ?? false;
 
     const totalLoggedSeconds = useMemo(
         () => (detail?.timeEntries ?? []).reduce((sum, entry) => sum + (entry.duration_seconds ?? 0), 0),
@@ -725,7 +728,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
     /* ------------------------------ render -------------------------------- */
 
     return (
-        <section className="app-panel flex flex-col gap-4 p-4 sm:p-5" data-plugin-page="tickets-home">
+        <div className="space-y-6" data-plugin-page="tickets-home">
             <style>{`
 [data-tickets-split]{display:grid;gap:1rem;align-items:start;grid-template-columns:minmax(0,1fr);}
 @media (min-width:1024px){[data-tickets-split]{grid-template-columns:minmax(0,22rem) minmax(0,1fr);}}
@@ -733,39 +736,36 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
 `}</style>
 
             <section className={`${CARD} p-4 sm:p-5`}>
-                <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                    <div className="flex min-w-0 flex-col gap-1">
-                        <p className="app-eyebrow flex items-center gap-1.5">
-                            <TicketIcon /> Tickets
-                        </p>
-                        <h1 className="app-title">Helpdesk queue</h1>
-                        <p className="app-subtitle">
-                            Shared ticket queue for the team, with a notes thread and logged time.
-                            {!canWrite ? ' Your account has read-only access.' : ''}
-                        </p>
-                    </div>
-                    <div className="flex shrink-0 flex-wrap items-center gap-2">
-                        {isAdmin ? (
-                            <button
-                                type="button"
-                                className={SECONDARY_BUTTON}
-                                onClick={() => void importLegacy()}
-                                disabled={importing}
-                            >
-                                <DownloadIcon /> {importing ? 'Importing…' : 'Import legacy tickets'}
-                            </button>
-                        ) : null}
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <p className="text-sm text-zinc-500">
+                        <span className="font-semibold text-zinc-800 dark:text-zinc-200">{visibleCount}</span>{' '}
+                        {visibleCount === 1 ? 'ticket' : 'tickets'}
+                        {!canWrite ? ' · read-only access' : ''}
+                    </p>
+                    <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
                         {canWrite ? (
                             <button
                                 type="button"
-                                className={PRIMARY_BUTTON}
+                                className="app-primary-button app-touch-target"
+                                data-requires-write
                                 onClick={() => { setCreateError(null); setCreateOpen(true); }}
                             >
-                                <PlusIcon /> New Ticket
+                                + New ticket
+                            </button>
+                        ) : null}
+                        {isAdmin ? (
+                            <button
+                                type="button"
+                                className="app-secondary-button app-touch-target"
+                                data-requires-write
+                                onClick={() => void importLegacy()}
+                                disabled={importing}
+                            >
+                                {importing ? 'Importing…' : 'Import legacy tickets'}
                             </button>
                         ) : null}
                     </div>
-                </header>
+                </div>
 
                 {importError ? (
                     <p role="alert" className="mt-3 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-2 text-xs leading-5 text-red-700 dark:text-red-300">
@@ -797,7 +797,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                         <label className="sr-only" htmlFor="tickets-priority">Priority filter</label>
                         <select
                             id="tickets-priority"
-                            className={INPUT}
+                            className={SELECT}
                             style={{ width: '10.5rem' }}
                             value={priorityFilter}
                             onChange={event => setPriorityFilter(event.target.value === 'all' ? 'all' : asPriority(event.target.value))}
@@ -854,9 +854,9 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                     ) : listLoading ? (
                         <p className="p-6 text-center text-xs leading-5 text-zinc-500">Loading tickets…</p>
                     ) : tickets.length === 0 ? (
-                        <div className="app-panel-muted px-3 py-4 text-center">
-                            <p className="text-xs font-medium text-zinc-700 dark:text-zinc-300">No tickets here</p>
-                            <p className="mt-1 text-[11px] leading-5 text-zinc-500">
+                        <div className="app-empty-state">
+                            <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">No tickets here</p>
+                            <p className="mt-1 text-xs leading-5 text-zinc-500">
                                 {search.length > 0 ? 'Nothing matches this search.' : 'Create the first ticket for this filter.'}
                             </p>
                         </div>
@@ -900,7 +900,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
 
                 <section className={`${selectedId ? 'flex' : 'hidden lg:flex'} min-w-0 flex-col gap-4`}>
                     {!selectedId ? (
-                        <div className={`${CARD} flex flex-col items-center justify-center gap-2 p-10 text-center`}>
+                        <div className="app-empty-state flex flex-col items-center justify-center gap-2">
                             <span className="text-zinc-400"><TicketIcon /></span>
                             <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Select a ticket</p>
                             <p className="max-w-sm text-xs leading-5 text-zinc-500">
@@ -934,7 +934,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                         </button>
                                         <div className="min-w-0">
                                             <p className="font-mono text-[11px] text-zinc-500">{detail.item.ticket_number}</p>
-                                            <h2 className="app-title truncate">{detail.item.title}</h2>
+                                            <h2 className="truncate text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 sm:text-2xl">{detail.item.title}</h2>
                                             <div className="mt-1 flex flex-wrap items-center gap-1.5">
                                                 <StatusBadge status={detail.item.status} />
                                                 <PriorityBadge priority={detail.item.priority} />
@@ -947,7 +947,8 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                     {canWrite ? (
                                         <button
                                             type="button"
-                                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-red-500/30 bg-red-500/5 px-2.5 py-1.5 text-xs font-medium text-red-700 transition hover:bg-red-500/10 dark:text-red-300"
+                                            data-requires-write
+                                            className="app-danger-button app-touch-target inline-flex shrink-0 items-center gap-1 text-xs"
                                             onClick={() => setConfirmDelete(true)}
                                         >
                                             <TrashIcon /> Delete
@@ -965,7 +966,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                         <span className="text-xs text-red-700 dark:text-red-300">
                                             Delete {detail.item.ticket_number} and all of its notes and time entries?
                                         </span>
-                                        <button type="button" className={DANGER_BUTTON} onClick={() => void removeTicket()} disabled={saving}>
+                                        <button type="button" className={DANGER_BUTTON} data-requires-write onClick={() => void removeTicket()} disabled={saving}>
                                             Delete ticket
                                         </button>
                                         <button type="button" className={SECONDARY_BUTTON} onClick={() => setConfirmDelete(false)} disabled={saving}>
@@ -1001,7 +1002,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                     <Field label="Status" htmlFor="ticket-status">
                                         <select
                                             id="ticket-status"
-                                            className={INPUT}
+                                            className={SELECT}
                                             value={form.status}
                                             disabled={!canWrite}
                                             onChange={event => setForm(current => current ? { ...current, status: asStatus(event.target.value) } : current)}
@@ -1014,7 +1015,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                     <Field label="Priority" htmlFor="ticket-priority">
                                         <select
                                             id="ticket-priority"
-                                            className={INPUT}
+                                            className={SELECT}
                                             value={form.priority}
                                             disabled={!canWrite}
                                             onChange={event => setForm(current => current ? { ...current, priority: asPriority(event.target.value) } : current)}
@@ -1050,7 +1051,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                     <Field label="Type" htmlFor="ticket-type">
                                         <select
                                             id="ticket-type"
-                                            className={INPUT}
+                                            className={SELECT}
                                             value={form.type}
                                             disabled={!canWrite}
                                             onChange={event => setForm(current => current ? { ...current, type: asType(event.target.value) } : current)}
@@ -1075,7 +1076,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
 
                                 {canWrite ? (
                                     <div className="mt-3 flex justify-end">
-                                        <button type="button" className={PRIMARY_BUTTON} onClick={() => void saveTicket()} disabled={saving}>
+                                        <button type="button" className={PRIMARY_BUTTON} data-requires-write onClick={() => void saveTicket()} disabled={saving}>
                                             {saving ? 'Saving…' : 'Save changes'}
                                         </button>
                                     </div>
@@ -1116,6 +1117,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                             <button
                                                 type="button"
                                                 className={PRIMARY_BUTTON}
+                                                data-requires-write
                                                 onClick={() => void addNote()}
                                                 disabled={saving || noteText.trim().length === 0}
                                             >
@@ -1126,18 +1128,18 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                 ) : null}
 
                                 {detail.notes.length === 0 ? (
-                                    <p className="mt-3 text-xs leading-5 text-zinc-500">No notes yet.</p>
+                                    <p className="app-empty-state mt-3 text-sm">No notes yet.</p>
                                 ) : (
                                     <ul className="mt-3 flex flex-col gap-2">
                                         {detail.notes.map(note => (
-                                            <li key={note.id} className={`${SUB_CARD} flex flex-col gap-1`}>
+                                            <li key={note.id} className={`${SUB_CARD} flex flex-col gap-1 rounded-lg px-4 py-2.5`}>
                                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                                     <div className="flex flex-wrap items-center gap-1.5">
                                                         <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100">{note.author}</span>
                                                         {note.is_internal ? (
-                                                            <Badge className="border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-300">Internal</Badge>
+                                                            <span className="rounded bg-amber-900 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-100">Internal</span>
                                                         ) : (
-                                                            <Badge className="border-blue-500/30 bg-blue-500/10 text-blue-600 dark:text-blue-400">Public</Badge>
+                                                            <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-blue-800 dark:bg-blue-950/50 dark:text-blue-300">Public</span>
                                                         )}
                                                         <span className="text-[10px] text-zinc-400">{formatMoment(note.created_at)}</span>
                                                     </div>
@@ -1145,6 +1147,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                                         <button
                                                             type="button"
                                                             className="rounded-md p-1 text-zinc-400 transition hover:bg-red-500/10 hover:text-red-600"
+                                                            data-requires-write
                                                             onClick={() => void removeNote(note.id)}
                                                             disabled={saving}
                                                             aria-label="Delete note"
@@ -1167,8 +1170,21 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                     <h3 className="flex items-center gap-1.5 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                                         <ClockIcon /> Time tracked
                                     </h3>
-                                    <span className="text-[11px] text-zinc-500" data-tickets-total-time>
-                                        {formatDuration(totalLoggedSeconds)} total
+                                    {activeEntry ? (
+                                        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-medium text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300">
+                                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> Running
+                                        </span>
+                                    ) : null}
+                                </div>
+                                <div className="app-panel-muted mt-3 flex items-center justify-between gap-3 p-4">
+                                    <div>
+                                        <p className="app-section-label">Total logged</p>
+                                        <p className="font-mono text-2xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100" data-tickets-total-time>
+                                            {formatDuration(totalLoggedSeconds)}
+                                        </p>
+                                    </div>
+                                    <span className="text-[11px] text-zinc-500">
+                                        {detail.timeEntries.length === 1 ? '1 entry' : `${detail.timeEntries.length} entries`}
                                     </span>
                                 </div>
 
@@ -1180,6 +1196,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                                     key={minutes}
                                                     type="button"
                                                     className={SECONDARY_BUTTON}
+                                                    data-requires-write
                                                     onClick={() => void logTime(minutes * 60)}
                                                     disabled={saving}
                                                 >
@@ -1197,7 +1214,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                                 value={timeMinutes}
                                                 onChange={event => setTimeMinutes(event.target.value)}
                                             />
-                                            <button type="button" className={PRIMARY_BUTTON} onClick={logCustomTime} disabled={saving}>
+                                            <button type="button" className={PRIMARY_BUTTON} data-requires-write onClick={logCustomTime} disabled={saving}>
                                                 Log time
                                             </button>
                                         </div>
@@ -1214,11 +1231,11 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                 ) : null}
 
                                 {detail.timeEntries.length === 0 ? (
-                                    <p className="mt-3 text-xs leading-5 text-zinc-500">No time logged yet.</p>
+                                    <p className="app-empty-state mt-3 text-sm">No time logged yet.</p>
                                 ) : (
                                     <ul className="mt-3 flex flex-col gap-1.5">
                                         {detail.timeEntries.map(entry => (
-                                            <li key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 px-2.5 py-2 dark:border-zinc-800">
+                                            <li key={entry.id} className="app-panel-muted flex flex-wrap items-center justify-between gap-2 rounded-lg px-4 py-2.5">
                                                 <div className="min-w-0">
                                                     <p className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
                                                         {formatDuration(entry.duration_seconds)}
@@ -1232,6 +1249,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                                                     <button
                                                         type="button"
                                                         className="rounded-md p-1 text-zinc-400 transition hover:bg-red-500/10 hover:text-red-600"
+                                                        data-requires-write
                                                         onClick={() => void removeTime(entry.id)}
                                                         disabled={saving}
                                                         aria-label="Delete time entry"
@@ -1254,13 +1272,12 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                     <button
                         type="button"
                         aria-label="Close new ticket dialog"
-                        className="absolute inset-0"
-                        style={{ backgroundColor: 'rgba(9, 9, 11, 0.6)' }}
+                        className="absolute inset-0 bg-black/70 backdrop-blur-sm"
                         onClick={() => setCreateOpen(false)}
                     />
-                    <div className={`${CARD} relative my-auto w-full max-w-lg p-5 shadow-2xl`}>
-                        <h2 id="tickets-create-title" className="app-title">New ticket</h2>
-                        <p className="app-subtitle">Add a ticket to the shared helpdesk queue.</p>
+                    <div className="app-panel relative my-auto w-full max-w-lg p-5 shadow-2xl">
+                        <h2 id="tickets-create-title" className="text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">New ticket</h2>
+                        <p className="mt-1 text-sm text-zinc-500">Add a ticket to the shared helpdesk queue.</p>
 
                         {createError ? (
                             <p role="alert" className="mt-3 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-2 text-xs leading-5 text-red-700 dark:text-red-300">
@@ -1306,7 +1323,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                             <Field label="Status" htmlFor="create-status">
                                 <select
                                     id="create-status"
-                                    className={INPUT}
+                                    className={SELECT}
                                     value={createForm.status}
                                     onChange={event => setCreateForm(current => ({ ...current, status: asStatus(event.target.value) }))}
                                 >
@@ -1318,7 +1335,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                             <Field label="Priority" htmlFor="create-priority">
                                 <select
                                     id="create-priority"
-                                    className={INPUT}
+                                    className={SELECT}
                                     value={createForm.priority}
                                     onChange={event => setCreateForm(current => ({ ...current, priority: asPriority(event.target.value) }))}
                                 >
@@ -1330,7 +1347,7 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                             <Field label="Type" htmlFor="create-type">
                                 <select
                                     id="create-type"
-                                    className={INPUT}
+                                    className={SELECT}
                                     value={createForm.type}
                                     onChange={event => setCreateForm(current => ({ ...current, type: asType(event.target.value) }))}
                                 >
@@ -1355,14 +1372,14 @@ export const TicketsPage = ({ apiBase, actor }: PageProps) => {
                             <button type="button" className={SECONDARY_BUTTON} onClick={() => setCreateOpen(false)} disabled={creating}>
                                 Cancel
                             </button>
-                            <button type="button" className={PRIMARY_BUTTON} onClick={() => void createTicket()} disabled={creating}>
+                            <button type="button" className={PRIMARY_BUTTON} data-requires-write onClick={() => void createTicket()} disabled={creating}>
                                 {creating ? 'Creating…' : 'Create ticket'}
                             </button>
                         </div>
                     </div>
                 </div>
             ) : null}
-        </section>
+        </div>
     );
 };
 
@@ -1415,7 +1432,7 @@ export const TicketsSummaryWidget = ({ accountDisplayName }: WidgetProps) => {
         <section className="app-panel flex h-full flex-col gap-2 p-4" data-plugin-extension="tickets-summary">
             <header className="flex flex-col gap-0.5">
                 <p className="app-eyebrow">Tickets</p>
-                <h3 className="app-title">Helpdesk queue</h3>
+                <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">Helpdesk queue</h3>
             </header>
 
             {failed ? (
