@@ -133,7 +133,6 @@ const DANGER_BUTTON = 'app-danger-button app-touch-target';
 
 const ERROR_COPY: Record<string, string> = {
     missing_title: 'A title is required.',
-    invalid_minutes: 'Enter a positive number of minutes.',
     invalid_request: 'That request was not valid. Check the fields and try again.',
     not_found: 'That record no longer exists.',
     forbidden: 'You do not have permission to do that.',
@@ -300,6 +299,21 @@ const formatWhen = (value: string): string => {
 const formatMoment = (value: string): string => {
     const date = asDate(value);
     return date ? date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
+};
+
+const localMinute = (date: Date) =>
+    new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+
+const timeRangeFormat = new Intl.DateTimeFormat(undefined, {
+    year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+});
+
+const formatTimeRange = (entry: TimeEntry) => {
+    const start = asDate(entry.start_at);
+    const end = entry.end_at ? asDate(entry.end_at) : null;
+    if (!start) return '—';
+    if (!end || end < start) return timeRangeFormat.format(start);
+    return timeRangeFormat.formatRange(start, end);
 };
 
 const formatDuration = (seconds: number | null): string => {
@@ -935,6 +949,8 @@ const TicketDetailPage = ({ base, selectedId, initialNotice, back, deleted }: Ti
     const [noteInternal, setNoteInternal] = useState(true);
     const [timeMinutes, setTimeMinutes] = useState('30');
     const [timeNote, setTimeNote] = useState('');
+    const [timeRange, setTimeRange] = useState<{ start: string; end: string } | null>(null);
+    const [timeError, setTimeError] = useState<string | null>(null);
 
     const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -960,10 +976,12 @@ const TicketDetailPage = ({ base, selectedId, initialNotice, back, deleted }: Ti
         return () => { disposed = true; controller.abort(); };
     }, [base, selectedId, refreshToken]);
 
-    // Keep unsaved ticket fields intact when notes or time entries refresh.
-    useEffect(() => {
-        if (!detail) { setForm(null); return; }
-        setForm(current => current ?? {
+    const isEditing = canWrite && form !== null;
+    const beginEdit = () => {
+        if (!detail || !canWrite) return;
+        setActionError(null);
+        setNotice(null);
+        setForm({
             title: detail.item.title,
             type: detail.item.type,
             status: detail.item.status,
@@ -972,8 +990,7 @@ const TicketDetailPage = ({ base, selectedId, initialNotice, back, deleted }: Ti
             requesterEmail: detail.item.requester_email,
             tags: detail.item.tags.join(', '),
         });
-        setConfirmDelete(false);
-    }, [detail]);
+    };
 
     const activeEntry = detail?.timeEntries.some(entry => entry.end_at === null && entry.start_at.length > 0) ?? false;
 
@@ -1042,35 +1059,59 @@ const TicketDetailPage = ({ base, selectedId, initialNotice, back, deleted }: Ti
         else refresh();
     };
 
-    const logTime = async (seconds: number) => {
-        if (!detail || !Number.isFinite(seconds) || seconds <= 0) return;
+    const logTime = async (timing: { durationSeconds: number } | { startAt: string; endAt: string }) => {
+        if (!detail || saving) return;
+        setTimeError(null);
         setSaving(true);
         setActionError(null);
         setNotice(null);
         const result = await requestJson(`${base}/tickets/${encodeURIComponent(detail.item.id)}/time`, {
             method: 'POST',
-            body: {
-                durationSeconds: Math.round(seconds),
-                note: timeNote.trim().length > 0 ? timeNote.trim() : undefined,
-            },
+            body: { ...timing, note: timeNote.trim() || undefined },
         });
         setSaving(false);
         if (!result.ok) {
-            setActionError(result.error);
+            setTimeError(errorCopy(result.error));
             return;
         }
         setTimeNote('');
+        setTimeRange(null);
         setNotice('Time logged.');
         refresh();
     };
 
+    const changeTimeMode = (historical: boolean) => {
+        if (historical === !!timeRange) return;
+        setTimeError(null);
+        const now = new Date();
+        setTimeRange(historical ? {
+            start: localMinute(new Date(now.getTime() - 30 * 60_000)),
+            end: localMinute(now),
+        } : null);
+    };
+
     const logCustomTime = () => {
-        const minutes = Number.parseFloat(timeMinutes);
-        if (!Number.isFinite(minutes) || minutes <= 0) {
-            setActionError('invalid_minutes');
+        if (timeRange) {
+            const start = asDate(timeRange.start);
+            const end = asDate(timeRange.end);
+            // Reject nonexistent local times that Date silently normalizes during a DST jump.
+            if (!start || !end || localMinute(start) !== timeRange.start || localMinute(end) !== timeRange.end) {
+                setTimeError('Enter a valid local date and time for both Start and End.');
+                return;
+            }
+            if (end <= start) {
+                setTimeError('End must be later than Start.');
+                return;
+            }
+            void logTime({ startAt: start.toISOString(), endAt: end.toISOString() });
             return;
         }
-        void logTime(minutes * 60);
+        const minutes = Number(timeMinutes);
+        if (!Number.isInteger(minutes) || minutes < 1 || minutes > 10080) {
+            setTimeError('Enter a whole number of minutes from 1 to 10,080.');
+            return;
+        }
+        void logTime({ durationSeconds: minutes * 60 });
     };
 
     const removeTime = async (entryId: string) => {
@@ -1107,11 +1148,16 @@ const TicketDetailPage = ({ base, selectedId, initialNotice, back, deleted }: Ti
                 <button type="button" className={SECONDARY_BUTTON} onClick={back}>
                     <BackIcon /> Back to tickets
                 </button>
-                {canWrite && !detailError && !confirmDelete && (
-                    <button type="button" className={DANGER_BUTTON} data-requires-write disabled={saving}
-                        onClick={() => setConfirmDelete(true)}>
-                        <TrashIcon /> Delete ticket
-                    </button>
+                {canWrite && !detailError && !confirmDelete && !isEditing && (
+                    <div className="flex flex-wrap gap-2">
+                        <button type="button" className={SECONDARY_BUTTON} data-requires-write disabled={saving} onClick={beginEdit}>
+                            Edit
+                        </button>
+                        <button type="button" className={DANGER_BUTTON} data-requires-write disabled={saving}
+                            onClick={() => setConfirmDelete(true)}>
+                            <TrashIcon /> Delete ticket
+                        </button>
+                    </div>
                 )}
             </div>
             {detailError ? (
@@ -1121,7 +1167,7 @@ const TicketDetailPage = ({ base, selectedId, initialNotice, back, deleted }: Ti
                     </p>
                     <button type="button" className={SECONDARY_BUTTON} onClick={refresh}>Retry</button>
                 </div>
-            ) : !detail || !form ? (
+            ) : !detail ? (
                 <p role="status" className="app-empty-state">Loading ticket…</p>
             ) : (
                 <>
@@ -1151,115 +1197,129 @@ const TicketDetailPage = ({ base, selectedId, initialNotice, back, deleted }: Ti
                     ) : null}
                     <div className="grid gap-6 lg:grid-cols-3">
                         <div className="min-w-0 space-y-6 lg:col-span-2">
-                            <form className="app-panel p-5" onSubmit={event => {
-                                event.preventDefault();
-                                if (canWrite && !saving && form.title.trim()) void saveTicket();
-                            }}>
+                            <section className="app-panel p-5">
                                 <p className="font-mono text-xs text-zinc-400">{detail.item.ticket_number}</p>
-                                {canWrite ? (
-                                    <label className="mt-2 block">
-                                        <span className="sr-only">Title</span>
-                                        <input id="ticket-title" type="text" required maxLength={200}
-                                            className="app-control w-full px-3 py-2 text-xl font-semibold tracking-tight"
-                                            style={{ fontSize: 'clamp(1.25rem, 3.75vw, 1.5rem)' }}
-                                            value={form.title}
-                                            onChange={event => setForm({ ...form, title: event.target.value })}
-                                        />
-                                    </label>
-                                ) : (
-                                    <h2 className="mt-2 text-2xl font-semibold tracking-tight">{detail.item.title}</h2>
-                                )}
-                                <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                                    <StatusBadge status={form.status} />
-                                    <PriorityBadge priority={form.priority} />
-                                    <Badge className="bg-violet-950/40 text-violet-300">
-                                        {TYPE_LABELS[form.type]}
-                                    </Badge>
-                                </div>
-                                <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                                    <Field label="Status" htmlFor="ticket-status">
-                                        <select
-                                            id="ticket-status"
-                                            className={SELECT}
-                                            value={form.status}
-                                            disabled={!canWrite}
-                                            onChange={event => setForm(current => current ? { ...current, status: asStatus(event.target.value) } : current)}
-                                        >
-                                            {STATUS_VALUES.map(status => (
-                                                <option key={status} value={status}>{STATUS_LABELS[status]}</option>
-                                            ))}
-                                        </select>
-                                    </Field>
-                                    <Field label="Priority" htmlFor="ticket-priority">
-                                        <select
-                                            id="ticket-priority"
-                                            className={SELECT}
-                                            value={form.priority}
-                                            disabled={!canWrite}
-                                            onChange={event => setForm(current => current ? { ...current, priority: asPriority(event.target.value) } : current)}
-                                        >
-                                            {PRIORITY_VALUES.map(priority => (
-                                                <option key={priority} value={priority}>{PRIORITY_LABELS[priority]}</option>
-                                            ))}
-                                        </select>
-                                    </Field>
-                                    <Field label="Requester" htmlFor="ticket-requester">
-                                        <input
-                                            id="ticket-requester"
-                                            className={INPUT}
-                                            value={form.requesterName}
-                                            maxLength={120}
-                                            disabled={!canWrite}
-                                            placeholder="Full name"
-                                            onChange={event => setForm(current => current ? { ...current, requesterName: event.target.value } : current)}
-                                        />
-                                    </Field>
-                                    <Field label="Requester e-mail" htmlFor="ticket-email">
-                                        <input
-                                            id="ticket-email"
-                                            className={INPUT}
-                                            type="email"
-                                            value={form.requesterEmail}
-                                            maxLength={200}
-                                            disabled={!canWrite}
-                                            placeholder="name@example.com"
-                                            onChange={event => setForm(current => current ? { ...current, requesterEmail: event.target.value } : current)}
-                                        />
-                                    </Field>
-                                    <Field label="Type" htmlFor="ticket-type">
-                                        <select
-                                            id="ticket-type"
-                                            className={SELECT}
-                                            value={form.type}
-                                            disabled={!canWrite}
-                                            onChange={event => setForm(current => current ? { ...current, type: asType(event.target.value) } : current)}
-                                        >
-                                            {TYPE_VALUES.map(type => (
-                                                <option key={type} value={type}>{TYPE_LABELS[type]}</option>
-                                            ))}
-                                        </select>
-                                    </Field>
-                                    <Field label="Tags (comma separated)" htmlFor="ticket-tags">
-                                        <input
-                                            id="ticket-tags"
-                                            className={INPUT}
-                                            value={form.tags}
-                                            maxLength={400}
-                                            disabled={!canWrite}
-                                            placeholder="hardware, network"
-                                            onChange={event => setForm(current => current ? { ...current, tags: event.target.value } : current)}
-                                        />
-                                    </Field>
-                                </div>
+                                {isEditing ? (
+                                    <form data-requires-write onSubmit={event => {
+                                        event.preventDefault();
+                                        if (!saving && form.title.trim()) void saveTicket();
+                                    }}>
+                                        <label className="mt-2 block">
+                                            <span className="sr-only">Title</span>
+                                            <input id="ticket-title" type="text" autoFocus required maxLength={200} disabled={saving}
+                                                className="app-control w-full px-3 py-2 text-xl font-semibold tracking-tight"
+                                                style={{ fontSize: 'clamp(1.25rem, 3.75vw, 1.5rem)' }}
+                                                value={form.title}
+                                                onChange={event => setForm({ ...form, title: event.target.value })}
+                                            />
+                                        </label>
+                                        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                                            <Field label="Status" htmlFor="ticket-status">
+                                                <select
+                                                    id="ticket-status"
+                                                    className={SELECT}
+                                                    value={form.status}
+                                                    disabled={saving}
+                                                    onChange={event => setForm(current => current ? { ...current, status: asStatus(event.target.value) } : current)}
+                                                >
+                                                    {STATUS_VALUES.map(status => (
+                                                        <option key={status} value={status}>{STATUS_LABELS[status]}</option>
+                                                    ))}
+                                                </select>
+                                            </Field>
+                                            <Field label="Priority" htmlFor="ticket-priority">
+                                                <select
+                                                    id="ticket-priority"
+                                                    className={SELECT}
+                                                    value={form.priority}
+                                                    disabled={saving}
+                                                    onChange={event => setForm(current => current ? { ...current, priority: asPriority(event.target.value) } : current)}
+                                                >
+                                                    {PRIORITY_VALUES.map(priority => (
+                                                        <option key={priority} value={priority}>{PRIORITY_LABELS[priority]}</option>
+                                                    ))}
+                                                </select>
+                                            </Field>
+                                            <Field label="Requester" htmlFor="ticket-requester">
+                                                <input
+                                                    id="ticket-requester"
+                                                    className={INPUT}
+                                                    value={form.requesterName}
+                                                    maxLength={120}
+                                                    disabled={saving}
+                                                    placeholder="Full name"
+                                                    onChange={event => setForm(current => current ? { ...current, requesterName: event.target.value } : current)}
+                                                />
+                                            </Field>
+                                            <Field label="Requester e-mail" htmlFor="ticket-email">
+                                                <input
+                                                    id="ticket-email"
+                                                    className={INPUT}
+                                                    type="email"
+                                                    value={form.requesterEmail}
+                                                    maxLength={200}
+                                                    disabled={saving}
+                                                    placeholder="name@example.com"
+                                                    onChange={event => setForm(current => current ? { ...current, requesterEmail: event.target.value } : current)}
+                                                />
+                                            </Field>
+                                            <Field label="Type" htmlFor="ticket-type">
+                                                <select
+                                                    id="ticket-type"
+                                                    className={SELECT}
+                                                    value={form.type}
+                                                    disabled={saving}
+                                                    onChange={event => setForm(current => current ? { ...current, type: asType(event.target.value) } : current)}
+                                                >
+                                                    {TYPE_VALUES.map(type => (
+                                                        <option key={type} value={type}>{TYPE_LABELS[type]}</option>
+                                                    ))}
+                                                </select>
+                                            </Field>
+                                            <Field label="Tags (comma separated)" htmlFor="ticket-tags">
+                                                <input
+                                                    id="ticket-tags"
+                                                    className={INPUT}
+                                                    value={form.tags}
+                                                    maxLength={400}
+                                                    disabled={saving}
+                                                    placeholder="hardware, network"
+                                                    onChange={event => setForm(current => current ? { ...current, tags: event.target.value } : current)}
+                                                />
+                                            </Field>
+                                        </div>
 
-                                {canWrite ? (
-                                    <div className="mt-3 flex justify-end">
-                                        <button type="submit" className={PRIMARY_BUTTON} data-requires-write disabled={saving || !form.title.trim()}>
-                                            {saving ? 'Saving…' : 'Save changes'}
-                                        </button>
-                                    </div>
-                                ) : null}
-                            </form>
+                                        <div className="mt-4 flex flex-wrap justify-end gap-2">
+                                            <button type="button" className={SECONDARY_BUTTON} disabled={saving}
+                                                onClick={() => { setForm(null); setActionError(null); }}>
+                                                Cancel
+                                            </button>
+                                            <button type="submit" className={PRIMARY_BUTTON} data-requires-write disabled={saving || !form.title.trim()}>
+                                                {saving ? 'Saving…' : 'Save changes'}
+                                            </button>
+                                        </div>
+                                    </form>
+                                ) : (
+                                    <>
+                                        <h2 className="mt-2 text-xl font-semibold tracking-tight text-zinc-100"
+                                            style={{ fontSize: 'clamp(1.25rem, 3.75vw, 1.5rem)' }}>
+                                            {detail.item.title}
+                                        </h2>
+                                        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                                            <StatusBadge status={detail.item.status} />
+                                            <PriorityBadge priority={detail.item.priority} />
+                                            <Badge className="bg-violet-950/40 text-violet-300">{TYPE_LABELS[detail.item.type]}</Badge>
+                                        </div>
+                                        {detail.item.tags.length > 0 && (
+                                            <ul aria-label="Tags" className="mt-3 flex flex-wrap gap-1.5">
+                                                {detail.item.tags.map((tag, index) => (
+                                                    <li key={index} className="rounded-lg border border-zinc-800 px-2 py-1 text-xs text-zinc-300">{tag}</li>
+                                                ))}
+                                            </ul>
+                                        )}
+                                    </>
+                                )}
+                            </section>
 
                             <div className={`${CARD} p-5`}>
                                 <div className="flex items-center justify-between gap-2">
@@ -1390,47 +1450,71 @@ const TicketDetailPage = ({ base, selectedId, initialNotice, back, deleted }: Ti
                                 </div>
 
                                 {canWrite ? (
-                                    <form data-requires-write className="mt-3 flex flex-col gap-2" onSubmit={event => { event.preventDefault(); if (!saving) logCustomTime(); }}>
-                                        <div className="flex flex-wrap items-center gap-1.5">
-                                            {[15, 30, 60].map(minutes => (
-                                                <button
-                                                    key={minutes}
-                                                    type="button"
-                                                    className={SECONDARY_BUTTON}
-                                                    data-requires-write
-                                                    onClick={() => void logTime(minutes * 60)}
-                                                    disabled={saving}
-                                                >
-                                                    +{minutes}m
+                                    <form data-requires-write noValidate className="mt-3 flex min-w-0 flex-col gap-3"
+                                        onSubmit={event => { event.preventDefault(); if (!saving) logCustomTime(); }}>
+                                        <div role="group" aria-label="Time entry mode" className="flex flex-wrap gap-1 rounded-lg bg-zinc-800 p-1">
+                                            {[false, true].map(historical => (
+                                                <button type="button" key={String(historical)} disabled={saving}
+                                                    aria-pressed={historical === !!timeRange}
+                                                    className={`app-touch-target flex-1 rounded-lg px-2 text-xs font-semibold ${
+                                                        historical === !!timeRange ? 'bg-blue-600 text-white' : 'text-zinc-300 hover:bg-zinc-900'
+                                                    }`}
+                                                    onClick={() => changeTimeMode(historical)}>
+                                                    {historical ? 'Date & time' : 'Duration'}
                                                 </button>
                                             ))}
                                         </div>
+                                        {timeRange ? (
+                                            <>
+                                                {(['start', 'end'] as const).map(field => (
+                                                    <Field key={field} label={field === 'start' ? 'Start' : 'End'} htmlFor={`ticket-time-${field}`}>
+                                                        <input id={`ticket-time-${field}`} type="datetime-local" required
+                                                            className={`${INPUT} min-w-0`} disabled={saving}
+                                                            value={timeRange[field]} aria-invalid={!!timeError}
+                                                            aria-describedby={timeError ? 'ticket-time-error' : undefined}
+                                                            onChange={event => {
+                                                                setTimeRange({ ...timeRange, [field]: event.target.value });
+                                                                setTimeError(null);
+                                                            }}
+                                                        />
+                                                    </Field>
+                                                ))}
+                                                <p className="text-xs text-zinc-400">Times use your local time zone.</p>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <div className="flex flex-wrap gap-1.5">
+                                                    {[15, 30, 60].map(minutes => (
+                                                        <button key={minutes} type="button" className={SECONDARY_BUTTON}
+                                                            data-requires-write disabled={saving}
+                                                            onClick={() => void logTime({ durationSeconds: minutes * 60 })}>
+                                                            +{minutes}m
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                                <Field label="Minutes" htmlFor="ticket-minutes">
+                                                    <input id="ticket-minutes" type="number" required min="1" max="10080"
+                                                        className={INPUT} value={timeMinutes} disabled={saving}
+                                                        aria-describedby={timeError ? 'ticket-time-error' : undefined}
+                                                        onChange={event => { setTimeMinutes(event.target.value); setTimeError(null); }}
+                                                    />
+                                                </Field>
+                                            </>
+                                        )}
                                         <label className="sr-only" htmlFor="ticket-time-note">Time note</label>
                                         <input
                                             id="ticket-time-note"
                                             className={INPUT}
                                             value={timeNote}
+                                            disabled={saving}
                                             maxLength={500}
                                             placeholder="What did you work on? (optional)"
                                             onChange={event => setTimeNote(event.target.value)}
                                         />
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            <label className="sr-only" htmlFor="ticket-minutes">Custom minutes</label>
-                                            <input
-                                                id="ticket-minutes"
-                                                placeholder="Minutes"
-                                                type="number"
-                                                required min="1"
-                                                max="10080"
-                                                className={INPUT}
-                                                style={{ width: '6rem' }}
-                                                value={timeMinutes}
-                                                onChange={event => setTimeMinutes(event.target.value)}
-                                            />
-                                            <button type="submit" className={PRIMARY_BUTTON} data-requires-write disabled={saving}>
-                                                Log time
-                                            </button>
-                                        </div>
+                                        {timeError && <p id="ticket-time-error" role="alert" className="text-xs text-red-300">{timeError}</p>}
+                                        <button type="submit" className={PRIMARY_BUTTON} data-requires-write disabled={saving}>
+                                            Log time
+                                        </button>
                                     </form>
                                 ) : null}
 
@@ -1442,9 +1526,9 @@ const TicketDetailPage = ({ base, selectedId, initialNotice, back, deleted }: Ti
                                             <li key={entry.id} className="app-panel flex flex-wrap items-center justify-between gap-2 rounded-lg px-4 py-2.5">
                                                 <div className="min-w-0">
                                                     <p className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                                                        {formatDuration(entry.duration_seconds)}
-                                                        <span className="ml-2 text-[10px] font-normal text-zinc-400">{formatMoment(entry.start_at)}</span>
+                                                        {entry.end_at === null && entry.duration_seconds === null ? 'Running' : formatDuration(entry.duration_seconds)}
                                                     </p>
+                                                    <p className="mt-1 text-xs text-zinc-400">{formatTimeRange(entry)}</p>
                                                     {entry.note.length > 0 ? (
                                                         <p className="mt-0.5 whitespace-pre-wrap text-xs leading-4 text-zinc-400">{entry.note}</p>
                                                     ) : null}
