@@ -127,7 +127,7 @@ const TICKET_COLUMNS = `id, ticket_number, title, type, status, priority, reques
     CASE WHEN closed_at IS NULL THEN NULL
          ELSE to_char(closed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') END AS closed_at`;
 
-const NOTE_COLUMNS = `id, ticket_id, content, author, is_internal,
+const NOTE_COLUMNS = `id, ticket_id, content, author, is_internal, author_agent_id,
     to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at`;
 
 const TIME_COLUMNS = `id, ticket_id,
@@ -448,7 +448,11 @@ const deleteTicket = async (raw: unknown) => {
     }
 };
 
-/** POST tickets/:id/notes — append one note thread entry. The author is the host-established actor. */
+/**
+ * POST tickets/:id/notes — append one note thread entry. The author is the host-established actor.
+ * Human note creation never accepts `authorAgentId`/`author_agent_id` (`.strict()` rejects them and the INSERT leaves
+ * `author_agent_id` and `idempotency_key` NULL).
+ */
 const addNote = async (raw: unknown) => {
     const ctx = asContext(raw);
     const database = ctx.db;

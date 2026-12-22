@@ -49,7 +49,19 @@ type TicketNote = {
     author: string;
     is_internal: boolean;
     created_at: string;
+    authorAgentId: string | null;
+    authorName: string | null;
 };
+
+type AgentMeta = {
+    displayName: string;
+    accentColor: string;
+    hasAvatar: boolean;
+    hasPortrait: boolean;
+    assetsUpdatedAt: string | null;
+};
+
+type BuiltInAgent = { displayName: string; accentColor: string };
 
 type TimeEntry = {
     id: string;
@@ -131,6 +143,26 @@ const PRIMARY_BUTTON = 'app-primary-button app-touch-target';
 const SECONDARY_BUTTON = 'app-secondary-button app-touch-target';
 const DANGER_BUTTON = 'app-danger-button app-touch-target';
 
+const BUILTIN_AGENTS: Record<string, BuiltInAgent> = {
+    dispatcher: { displayName: 'Dispatcher', accentColor: '#8c7ab1' },
+    patch: { displayName: 'Patch', accentColor: '#d48a3a' },
+    ledger: { displayName: 'Ledger', accentColor: '#8e7bb6' },
+    mote: { displayName: 'Mote', accentColor: '#a9cdbf' },
+    spark: { displayName: 'Spark', accentColor: '#f1c44f' },
+    scribe: { displayName: 'Scribe', accentColor: '#c36a87' },
+};
+const AGENT_ACCENT_PATTERN = /^#[0-9a-f]{6}$/i;
+const DEFAULT_AGENT_ACCENT = '#71717a';
+const AI_AGENTS_ENDPOINT = '/api/p/plugin.ai/agents';
+
+const humaniseAgentId = (value: string): string => {
+    const words = value.trim().split(/[-_\s]+/).filter(Boolean);
+    if (words.length === 0) return 'AI';
+    return words.map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
+};
+
+const builtInAgent = (id: string): BuiltInAgent | undefined => BUILTIN_AGENTS[id.trim().toLowerCase()];
+
 const ERROR_COPY: Record<string, string> = {
     missing_title: 'A title is required.',
     invalid_request: 'That request was not valid. Check the fields and try again.',
@@ -174,6 +206,40 @@ const asTags = (value: unknown): string[] => {
     return tags;
 };
 
+const asOptionalText = (value: unknown, max: number): string | null => {
+    if (typeof value !== 'string') return null;
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed.slice(0, max) : null;
+};
+
+/** Reads `GET /api/p/plugin.ai/agents` items (including disabled agents) into a by-id map. */
+const parseAgentList = (value: unknown): Record<string, AgentMeta> => {
+    const result: Record<string, AgentMeta> = {};
+    if (!isRecord(value) || !Array.isArray(value.items)) return result;
+    for (const entry of value.items) {
+        if (!isRecord(entry) || typeof entry.id !== 'string') continue;
+        const id = entry.id.trim();
+        if (id.length === 0) continue;
+        const builtin = builtInAgent(id);
+        const assets = Array.isArray(entry.availableAssets)
+            ? entry.availableAssets.filter((slot): slot is string => typeof slot === 'string')
+            : [];
+        const displayName = typeof entry.displayName === 'string' && entry.displayName.trim().length > 0
+            ? entry.displayName.trim().slice(0, 80)
+            : '';
+        const accentColor = typeof entry.accentColor === 'string' && AGENT_ACCENT_PATTERN.test(entry.accentColor)
+            ? entry.accentColor
+            : builtin?.accentColor ?? DEFAULT_AGENT_ACCENT;
+        const hasAvatar = typeof entry.hasAvatar === 'boolean' ? entry.hasAvatar : assets.includes('avatar');
+        const hasPortrait = typeof entry.hasPortrait === 'boolean' ? entry.hasPortrait : assets.includes('portrait');
+        const assetsUpdatedAt = typeof entry.assetsUpdatedAt === 'string'
+            ? entry.assetsUpdatedAt
+            : typeof entry.assets_updated_at === 'string' ? entry.assets_updated_at : null;
+        result[id] = { displayName, accentColor, hasAvatar, hasPortrait, assetsUpdatedAt };
+    }
+    return result;
+};
+
 /** Defensive read of the plugin's own API: an unexpected shape yields `null`, never a crash. */
 const parseTicket = (value: unknown): Ticket | null => {
     if (!isRecord(value) || typeof value.id !== 'string' || typeof value.title !== 'string') return null;
@@ -204,6 +270,8 @@ const parseNote = (value: unknown): TicketNote | null => {
         author: asText(value.author, 'System', 80),
         is_internal: value.is_internal !== false,
         created_at: asText(value.created_at, '', 40),
+        authorAgentId: asOptionalText(value.author_agent_id, 80) ?? asOptionalText(value.authorAgentId, 80),
+        authorName: asOptionalText(value.author_name, 80) ?? asOptionalText(value.authorName, 80),
     };
 };
 
@@ -422,6 +490,118 @@ const BackIcon = () => <Icon path="M15 18l-6-6 6-6" className="h-4 w-4" />;
 const TrashIcon = () => <Icon path="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" size={14} className="h-3.5 w-3.5" />;
 const ClockIcon = () => <Icon path="M12 8v4l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" className="h-4 w-4" />;
 const NoteIcon = () => <Icon path="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z" className="h-4 w-4" />;
+
+const AgentNoteAvatar = ({ agentId, displayName, accentColor, meta }: {
+    agentId: string;
+    displayName: string;
+    accentColor: string;
+    meta: AgentMeta | undefined;
+}) => {
+    const [broken, setBroken] = useState(false);
+    const assetsUpdatedAt = meta?.assetsUpdatedAt ?? null;
+    useEffect(() => {
+        setBroken(false);
+    }, [agentId, assetsUpdatedAt]);
+
+    const slot = meta?.hasAvatar ? 'avatar' : meta?.hasPortrait ? 'portrait' : null;
+    const frameStyle = {
+        width: 32,
+        height: 32,
+        flexShrink: 0,
+        borderRadius: '50%',
+        border: `2px solid ${accentColor}`,
+    };
+
+    if (!slot || broken) {
+        const initial = (displayName.trim().charAt(0) || '?').toUpperCase();
+        return (
+            <span
+                aria-hidden="true"
+                className="flex items-center justify-center text-xs font-semibold text-zinc-900 dark:text-zinc-100"
+                style={{ ...frameStyle, backgroundColor: `${accentColor}29` }}
+            >
+                {initial}
+            </span>
+        );
+    }
+
+    return (
+        <img
+            src={`/api/p/plugin.ai/agents/${encodeURIComponent(agentId)}/assets/${slot}?v=${encodeURIComponent(assetsUpdatedAt ?? '')}`}
+            alt=""
+            aria-hidden="true"
+            width={32}
+            height={32}
+            className="object-cover"
+            style={frameStyle}
+            onError={() => setBroken(true)}
+        />
+    );
+};
+
+const AgentNoteItem = ({ note, meta, canWrite, saving, onDelete }: {
+    note: TicketNote;
+    meta: AgentMeta | undefined;
+    canWrite: boolean;
+    saving: boolean;
+    onDelete: (noteId: string) => void;
+}) => {
+    const agentId = note.authorAgentId ?? '';
+    const builtin = builtInAgent(agentId);
+    const displayName = note.authorName
+        ?? (meta?.displayName && meta.displayName.trim().length > 0 ? meta.displayName : null)
+        ?? builtin?.displayName
+        ?? humaniseAgentId(agentId);
+    const accent = meta?.accentColor ?? builtin?.accentColor ?? DEFAULT_AGENT_ACCENT;
+    const author = note.author.trim();
+
+    return (
+        <li
+            className={`${SUB_CARD} flex flex-col gap-1 rounded-lg px-4 py-2.5`}
+            style={{
+                borderLeft: `3px solid ${accent}`,
+                backgroundImage: `linear-gradient(110deg, ${accent}14, transparent 75%)`,
+            }}
+        >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex min-w-0 flex-1 items-start gap-2">
+                    <AgentNoteAvatar agentId={agentId} displayName={displayName} accentColor={accent} meta={meta} />
+                    <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{displayName}</span>
+                            <span
+                                className="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-zinc-700 dark:text-zinc-200"
+                                style={{ backgroundColor: `${accent}29`, border: `1px solid ${accent}59` }}
+                            >
+                                <span className="sr-only">AI-generated </span>AI
+                            </span>
+                            <span className="rounded bg-amber-900 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-100">Internal</span>
+                        </div>
+                        <p className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                            {author.length > 0 ? `Triggered by ${note.author} · ` : null}
+                            <time dateTime={note.created_at}>{formatMoment(note.created_at)}</time>
+                        </p>
+                    </div>
+                </div>
+                {canWrite ? (
+                    <button
+                        type="button"
+                        className="app-danger-button app-touch-target shrink-0"
+                        data-requires-write
+                        onClick={() => void onDelete(note.id)}
+                        disabled={saving}
+                        aria-label={`Delete internal note by ${displayName}`}
+                    >
+                        <TrashIcon />
+                    </button>
+                ) : null}
+            </div>
+            <p className="whitespace-pre-wrap break-words text-xs leading-5 text-zinc-700 dark:text-zinc-300">
+                {note.content}
+            </p>
+        </li>
+    );
+};
 
 const ticketFromLocation = () => typeof window === 'undefined'
     ? null
@@ -939,6 +1119,11 @@ const TicketDetailPage = ({ base, selectedId, initialNotice, back, deleted }: Ti
     const refresh = useCallback(() => setRefreshToken(token => token + 1), []);
     const [detail, setDetail] = useState<TicketDetail | null>(null);
     const [detailError, setDetailError] = useState<string | null>(null);
+    const [agentMeta, setAgentMeta] = useState<Record<string, AgentMeta>>({});
+    const hasAgentNotes = useMemo(
+        () => (detail?.notes ?? []).some(note => note.is_internal && Boolean(note.authorAgentId)),
+        [detail],
+    );
 
     const [form, setForm] = useState<TicketForm | null>(null);
     const [saving, setSaving] = useState(false);
@@ -975,6 +1160,18 @@ const TicketDetailPage = ({ base, selectedId, initialNotice, back, deleted }: Ti
 
         return () => { disposed = true; controller.abort(); };
     }, [base, selectedId, refreshToken]);
+
+    useEffect(() => {
+        if (!hasAgentNotes) return;
+        let disposed = false;
+        const controller = new AbortController();
+        void requestJson(AI_AGENTS_ENDPOINT, { signal: controller.signal }).then(result => {
+            if (disposed || !result.ok) return;
+            const next = parseAgentList(result.body);
+            if (Object.keys(next).length > 0) setAgentMeta(next);
+        });
+        return () => { disposed = true; controller.abort(); };
+    }, [hasAgentNotes]);
 
     const isEditing = canWrite && form !== null;
     const beginEdit = () => {
@@ -1374,36 +1571,50 @@ const TicketDetailPage = ({ base, selectedId, initialNotice, back, deleted }: Ti
                                     <p className="app-empty-state mt-3 text-sm">No notes yet.</p>
                                 ) : (
                                     <ul className="mt-3 flex flex-col gap-2">
-                                        {detail.notes.map(note => (
-                                            <li key={note.id} className={`${SUB_CARD} flex flex-col gap-1 rounded-lg px-4 py-2.5`}>
-                                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                                    <div className="flex flex-wrap items-center gap-1.5">
-                                                        <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100">{note.author}</span>
-                                                        {note.is_internal ? (
-                                                            <span className="rounded bg-amber-900 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-100">Internal</span>
-                                                        ) : (
-                                                            <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-blue-800 dark:bg-blue-950/50 dark:text-blue-300">Public</span>
-                                                        )}
-                                                        <span className="text-[10px] text-zinc-400">{formatMoment(note.created_at)}</span>
+                                        {detail.notes.map(note => {
+                                            if (note.is_internal && note.authorAgentId) {
+                                                return (
+                                                    <AgentNoteItem
+                                                        key={note.id}
+                                                        note={note}
+                                                        meta={agentMeta[note.authorAgentId]}
+                                                        canWrite={canWrite}
+                                                        saving={saving}
+                                                        onDelete={removeNote}
+                                                    />
+                                                );
+                                            }
+                                            return (
+                                                <li key={note.id} className={`${SUB_CARD} flex flex-col gap-1 rounded-lg px-4 py-2.5`}>
+                                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                            <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100">{note.author}</span>
+                                                            {note.is_internal ? (
+                                                                <span className="rounded bg-amber-900 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-100">Internal</span>
+                                                            ) : (
+                                                                <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-blue-800 dark:bg-blue-950/50 dark:text-blue-300">Public</span>
+                                                            )}
+                                                            <span className="text-[10px] text-zinc-400">{formatMoment(note.created_at)}</span>
+                                                        </div>
+                                                        {canWrite ? (
+                                                            <button
+                                                                type="button"
+                                                                className="app-danger-button app-touch-target shrink-0"
+                                                                data-requires-write
+                                                                onClick={() => void removeNote(note.id)}
+                                                                disabled={saving}
+                                                                aria-label="Delete note"
+                                                            >
+                                                                <TrashIcon />
+                                                            </button>
+                                                        ) : null}
                                                     </div>
-                                                    {canWrite ? (
-                                                        <button
-                                                            type="button"
-                                                            className="app-danger-button app-touch-target shrink-0"
-                                                            data-requires-write
-                                                            onClick={() => void removeNote(note.id)}
-                                                            disabled={saving}
-                                                            aria-label="Delete note"
-                                                        >
-                                                            <TrashIcon />
-                                                        </button>
-                                                    ) : null}
-                                                </div>
-                                                <p className="whitespace-pre-wrap break-words text-xs leading-5 text-zinc-700 dark:text-zinc-300">
-                                                    {note.content}
-                                                </p>
-                                            </li>
-                                        ))}
+                                                    <p className="whitespace-pre-wrap break-words text-xs leading-5 text-zinc-700 dark:text-zinc-300">
+                                                        {note.content}
+                                                    </p>
+                                                </li>
+                                            );
+                                        })}
                                     </ul>
                                 )}
                             </div>
